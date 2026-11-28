@@ -52,14 +52,13 @@ jobs:
         with:
           context: .
           build-args: |
-            CACHEBUST=${{ github.run_id }}
             WITH_PLAYWRIGHT=1
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=workersadmon
+          cache-to: type=gha,mode=max,scope=workersadmon
 
       - name: Resumen
         run: |
