@@ -114,7 +114,9 @@ class ValesSolicitudWa(unittest.TestCase):
         return self.estado["id"]
 
     def _cliente(self, nombre, conn=None):
-        if str(nombre or "").strip().lower() != self.cliente["nombre"].lower():
+        buscado = str(nombre or "").strip().lower()
+        completo = self.cliente["nombre"].lower()
+        if not buscado or buscado not in completo:
             return None, "no_existe"
         return dict(self.cliente), ""
 
@@ -214,6 +216,30 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertIn("Cancelé", respuesta)
         self.assertEqual(self.insertados, [])
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CANCELADO)
+
+    def test_cliente_parcial_pide_confirmacion(self):
+        self.cliente["exacto"] = False
+        self.atender("solicitar vale")
+        self.atender("sí")
+        respuesta = self.atender("Cementos")
+        self.assertIn("Cementos del Norte", respuesta)
+        self.assertIn("correcto", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["espera"], "confirmar_cliente")
+        respuesta = self.atender("sí")
+        self.assertIn("motivo", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["cliente"], self.cliente)
+        self.assertEqual(self.insertados, [])
+
+    def test_cliente_parcial_si_no_es_pide_otro(self):
+        self.cliente["exacto"] = False
+        self.atender("solicitar vale")
+        self.atender("sí")
+        self.atender("Cementos")
+        respuesta = self.atender("no")
+        self.assertIn("otra parte del nombre", respuesta)
+        self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CAPTURA)
+        self.assertNotEqual(self.estado["paso"],
+                            wa_vales_solicitud.PASO_CANCELADO)
 
     def test_cancelar_a_mitad_del_flujo_tambien_sirve(self):
         self.atender("solicitar vale")

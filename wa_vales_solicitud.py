@@ -95,6 +95,10 @@ TEXTO_MONTO_INVALIDO = ("El vale de Field es de $500.00 exactos. "
                         "¿Confirmas uno de $500.00?")
 TEXTO_CLIENTE = ("¿Para qué cliente es el vale? Escríbeme el nombre como "
                  "aparece en el catálogo de Field.")
+TEXTO_CLIENTE_CONFIRMA = ("Encontré este cliente: {cliente}. "
+                          "¿Es el correcto? Responde «sí» o «no».")
+TEXTO_CLIENTE_OTRO = ("Va, dime otra parte del nombre del cliente y lo "
+                      "busco de nuevo.")
 TEXTO_DESCRIPCION = ("¿Cuál es el motivo o servicio? Escríbelo en al menos "
                      "5 caracteres, como en Field.")
 TEXTO_DESCRIPCION_CORTA = ("El motivo debe tener al menos 5 caracteres, como "
@@ -397,11 +401,13 @@ def _cliente(nombre, conn=None):
     if not nombre:
         return None, "vacio"
     conexion = conn if conn is not None else _conexion()
+    exacto = True
     try:
         with conexion.cursor(as_dict=True) as cur:
             cur.execute(SQL_CLIENTE_EXACTO, (nombre,))
             filas = cur.fetchall() or []
             if not filas:
+                exacto = False
                 cur.execute(SQL_CLIENTE_PARECIDO, (f"%{nombre}%",))
                 filas = cur.fetchall() or []
     except Exception as exc:
@@ -413,7 +419,8 @@ def _cliente(nombre, conn=None):
         return None, "ambiguo"
     fila = filas[0]
     return {"id": str(fila.get("IdCliente") or "").strip(),
-            "nombre": str(fila.get("Cliente") or "").strip()}, ""
+            "nombre": str(fila.get("Cliente") or "").strip(),
+            "exacto": exacto}, ""
 
 
 def _vale_hoy(id_automovil, conn=None):
@@ -723,6 +730,22 @@ def _continuar(estado, usuario, texto, norm, conn):
         # Sin «sí» no se escribe: se repite el resumen.
         return _resumen(datos)
 
+    if espera == "confirmar_cliente":
+        candidato = datos.get("cliente_candidato") or {}
+        if _afirmativo(norm) and candidato.get("id"):
+            datos["cliente"] = candidato
+            datos.pop("cliente_candidato", None)
+            return _avanzar(estado, usuario, datos, conn)
+        datos.pop("cliente_candidato", None)
+        datos["espera"] = "cliente"
+        try:
+            _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                             PASO_CAPTURA, datos, conn,
+                             estado_id=estado.get("id"))
+        except Exception as exc:
+            _log(f"no se pudo pedir otro cliente: {exc}")
+        return TEXTO_CLIENTE_OTRO
+
     if espera == "monto":
         cantidad = _cantidad_de_monto(texto)
         if cantidad is None and _afirmativo(norm):
@@ -750,6 +773,18 @@ def _continuar(estado, usuario, texto, norm, conn):
             if motivo == "base":
                 return TEXTO_CLIENTE
             return TEXTO_SIN_CLIENTE.format(cliente=_texto(texto, MAX_CLIENTE))
+        # Si el nombre no fue exacto, se confirma antes de usarlo: un vale con
+        # el cliente equivocado se cobra a quien no es.
+        if not cliente.get("exacto", True):
+            datos["cliente_candidato"] = cliente
+            datos["espera"] = "confirmar_cliente"
+            try:
+                _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                                 PASO_CAPTURA, datos, conn,
+                                 estado_id=estado.get("id"))
+            except Exception as exc:
+                _log(f"no se pudo pedir la confirmación del cliente: {exc}")
+            return TEXTO_CLIENTE_CONFIRMA.format(cliente=cliente["nombre"])
         datos["cliente"] = cliente
 
     elif espera == "descripcion":
@@ -829,7 +864,9 @@ def atender(datos, persona=None, conn=None):
     try:
         estado = _leer_estado(chat_id, conn)
 
-        if estado and _es_cancelar(norm):
+        if (estado and _es_cancelar(norm)
+                and (estado.get("datos") or {}).get("espera")
+                != "confirmar_cliente"):
             return _cerrar(estado, PASO_CANCELADO, "cancelado por la persona",
                            TEXTO_CANCELADO, estado.get("datos") or {}, conn)
 
