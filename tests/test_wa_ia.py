@@ -7,9 +7,15 @@ Lo que se vigila:
     sin modelo no se llame al proveedor;
   · que con el interruptor prendido y credenciales responda y registre la
     pregunta con su respuesta;
+  · que conteste conocimiento general (dominio de ECCSA, PLC/SCADA) con los
+    datos públicos de la empresa y que los datos internos sigan saliendo de
+    las herramientas, canalizando cuando no hay dato;
+  · que `debug=True` reporte el motivo (`ok`, `vacio`, `error`, `timeout`,
+    `sin_api`, `apagada`, `desconocido`, `privado`) sin cambiar el contrato;
   · que una IA caída, una respuesta vacía o una demora de más de `TIMEOUT_S`
     devuelvan `None` (el bot sigue con su fallback) y también queden
     registradas como `sin_respuesta`;
+  · que el primer intento lento se reintente una vez con un tope corto;
   · que lo privado no llegue al modelo ni a la tabla;
   · que a un desconocido no se le abra la IA;
   · que el prompt lleve nombre, puesto, permisos y las reglas de privacidad;
@@ -38,10 +44,11 @@ ADMINISTRADOR = {"id": ADMIN, "nombre": "Oscar Rivera", "telefono": ""}
 
 
 class BaseFalsa:
-    """`HUB_Config.wa_bot_ia` y la tabla `HUB_BotPreguntas`."""
+    """`HUB_Config.wa_bot_ia`, los datos de empresa y `HUB_BotPreguntas`."""
 
-    def __init__(self, activa="1"):
+    def __init__(self, activa="1", empresa=()):
         self.activa = activa
+        self.empresa = list(empresa)
         self.inserts = []
         self.commits = 0
         self.rollbacks = 0
@@ -52,17 +59,25 @@ class CursorFalso:
     def __init__(self, base):
         self.base = base
         self.una = None
+        self.todas = []
 
     def execute(self, sql, params=()):
         q = " ".join(str(sql).split()).upper()
         if self.base.error:
             raise self.base.error
         if "FROM HUB_CONFIG" in q:
-            self.una = ((self.base.activa,) if self.base.activa is not None
-                        else None)
+            if " IN (" in q:
+                # Datos públicos de ECCSA: `Clave, Valor`.
+                self.una = None
+                self.todas = list(self.base.empresa)
+            else:
+                self.una = ((self.base.activa,) if self.base.activa is not None
+                            else None)
+                self.todas = []
         elif "INSERT INTO HUB_BOTPREGUNTAS" in q:
             self.base.inserts.append(tuple(params))
             self.una = None
+            self.todas = []
         else:
             raise AssertionError(f"SQL inesperado: {q}")
 
@@ -70,7 +85,7 @@ class CursorFalso:
         return self.una
 
     def fetchall(self):
-        return []
+        return self.todas
 
     def close(self):
         pass
@@ -101,9 +116,11 @@ class IaBase(unittest.TestCase):
                           "model": "gemini-3.5-flash-lite"}).start()
         self.addCleanup(unittest.mock.patch.stopall)
         self._timeout = wa_ia.TIMEOUT_S
+        self._reintento = wa_ia.REINTENTO_S
 
     def tearDown(self):
         wa_ia.TIMEOUT_S = self._timeout
+        wa_ia.REINTENTO_S = self._reintento
         wa_ia._cache_reset()
 
 
@@ -167,7 +184,7 @@ class Responder(IaBase):
         llamadas = []
 
         def falso(texto, sistema, api_key, modelo, persona, contexto=None,
-                  conn=None):
+                  conn=None, limite=None):
             llamadas.append((texto, sistema, api_key, modelo, persona))
             return "Tu último reporte es RS-1."
 
@@ -237,6 +254,192 @@ class Responder(IaBase):
     def test_contexto_texto_tambien_sirve(self):
         mensaje = wa_ia._mensaje("hola", "Usuario: mis vales / Volt: nada")
         self.assertIn("Usuario: mis vales", mensaje)
+
+
+# ─── Conocimiento general vs datos internos ─────────────────────────────────
+
+class ConocimientoGeneral(IaBase):
+    def test_pregunta_general_devuelve_texto(self):
+        respuesta = ("La automatización industrial usa PLC, sensores y SCADA "
+                     "para controlar procesos de planta.")
+        with unittest.mock.patch.object(wa_ia, "_llamar",
+                                        lambda *a, **k: respuesta):
+            r = wa_ia.responder("qué es la automatización industrial",
+                                PERSONA, conn=self.conn)
+        self.assertEqual(r, respuesta)
+        self.assertEqual(self.base.inserts[0][6], "ia")
+
+    def test_el_prompt_permite_conocimiento_general(self):
+        bajo = wa_ia.prompt_sistema(PERSONA, conn=self.conn).lower()
+        self.assertIn("conocimiento general", bajo)
+        self.assertIn("automatizacion industrial", bajo)
+        self.assertIn("plc", bajo)
+        self.assertIn("scada", bajo)
+
+    def test_el_prompt_limita_los_datos_internos_a_las_herramientas(self):
+        bajo = " ".join(wa_ia.prompt_sistema(PERSONA,
+                                             conn=self.conn).lower().split())
+        self.assertIn("datos internos", bajo)
+        self.assertIn("solo con lo que devuelven las herramientas", bajo)
+        self.assertIn("canalizas", bajo)
+
+    def test_el_prompt_lleva_los_datos_publicos_de_eccsa(self):
+        self.base.empresa = [
+            ("wa_bot_servicios", "Automatizacion industrial\nProgramacion de PLC"),
+            ("colab_empresa_telefono", "+52 81 8358 9075"),
+            ("colab_empresa_direccion", "Fray Luis de Leon 1713"),
+            ("colab_empresa_horario_texto", "Lunes a viernes de 9:00 a 18:30"),
+        ]
+        prompt = wa_ia.prompt_sistema(PERSONA, conn=self.conn)
+        self.assertIn("Servicios: Automatizacion industrial; "
+                      "Programacion de PLC", prompt)
+        self.assertIn("Telefono: +52 81 8358 9075", prompt)
+        self.assertIn("Direccion: Fray Luis de Leon 1713", prompt)
+
+    def test_sin_datos_de_empresa_se_dice_que_no_los_invente(self):
+        prompt = wa_ia.prompt_sistema(PERSONA, conn=self.conn)
+        self.assertIn("no los inventes", prompt)
+
+    def test_dato_interno_sin_herramienta_canaliza(self):
+        canaliza = ("No tengo ese dato confirmado y no te lo voy a inventar. "
+                    "Te canalizo con Priscila.")
+        with unittest.mock.patch.object(wa_ia, "_llamar",
+                                        lambda *a, **k: canaliza):
+            r = wa_ia.responder("cuánto vendimos en octubre", PERSONA,
+                                conn=self.conn)
+        self.assertEqual(r, canaliza)
+        self.assertNotIn("None", str(r))
+
+
+# ─── Diagnóstico (debug=True) ───────────────────────────────────────────────
+
+class Debug(IaBase):
+    def test_motivo_ok_y_contrato_normal_intacto(self):
+        with unittest.mock.patch.object(wa_ia, "_llamar",
+                                        lambda *a, **k: "Hola."):
+            texto, motivo = wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                            debug=True)
+            normal = wa_ia.responder("hola", PERSONA, conn=self.conn)
+        self.assertEqual((texto, motivo), ("Hola.", "ok"))
+        self.assertEqual(normal, "Hola.")
+
+    def test_motivo_sin_api(self):
+        eccsa_db.get_ai_config.return_value = {
+            "provider": "google_gemini", "api_key": "", "model": "m"}
+        wa_ia._cache_reset()
+        with unittest.mock.patch.object(wa_ia, "_llamar",
+                                        side_effect=AssertionError("no")):
+            self.assertEqual(wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                             debug=True)[1], "sin_api")
+
+    def test_motivo_apagada(self):
+        self.base.activa = "0"
+        self.assertEqual(wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                         debug=True)[1], "apagada")
+
+    def test_motivo_desconocido_y_privado(self):
+        self.assertEqual(wa_ia.responder("hola", {}, conn=self.conn,
+                                         debug=True)[1], "desconocido")
+        self.assertEqual(wa_ia.responder("¿cuánto gana Rosy?", PERSONA,
+                                         conn=self.conn, debug=True)[1],
+                         "privado")
+
+    def test_motivo_error(self):
+        with unittest.mock.patch.object(wa_ia, "_llamar",
+                                        side_effect=RuntimeError("boom")):
+            self.assertEqual(wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                             debug=True)[1], "error")
+
+    def test_motivo_vacio(self):
+        with unittest.mock.patch.object(wa_ia, "_llamar", lambda *a, **k: "  "):
+            self.assertEqual(wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                             debug=True)[1], "vacio")
+
+    def test_motivo_timeout(self):
+        wa_ia.TIMEOUT_S = 0.05
+        wa_ia.REINTENTO_S = 0.05
+
+        def lento(*args, **kwargs):
+            time.sleep(0.3)
+            return "tarde"
+
+        with unittest.mock.patch.object(wa_ia, "_llamar", lento):
+            self.assertEqual(wa_ia.responder("hola", PERSONA, conn=self.conn,
+                                             debug=True)[1], "timeout")
+
+
+# ─── Reintento del primer llamado en frío ──────────────────────────────────
+
+class Reintento(IaBase):
+    def test_el_primer_intento_lento_se_reintenta_corto(self):
+        topes = []
+
+        def falso(*args, **kwargs):
+            topes.append(kwargs.get("limite"))
+            if len(topes) == 1:
+                raise TimeoutError("arranque en frío")
+            return "Ya conteste."
+
+        wa_ia.TIMEOUT_S = 0.2
+        wa_ia.REINTENTO_S = 0.1
+        with unittest.mock.patch.object(wa_ia, "_llamar", falso):
+            r = wa_ia.responder("hola", PERSONA, conn=self.conn)
+
+        self.assertEqual(r, "Ya conteste.")
+        self.assertEqual(len(topes), 2)
+        self.assertEqual(topes[0], 0.2)
+        self.assertEqual(topes[1], 0.1)
+
+    def test_timeout_agotado_no_rompe_y_registra(self):
+        wa_ia.TIMEOUT_S = 0.05
+        wa_ia.REINTENTO_S = 0.05
+
+        def lento(*args, **kwargs):
+            time.sleep(0.3)
+            return "tarde"
+
+        with unittest.mock.patch.object(wa_ia, "_llamar", lento):
+            inicio = time.monotonic()
+            r = wa_ia.responder("¿cómo va todo?", PERSONA, conn=self.conn)
+            transcurrido = time.monotonic() - inicio
+
+        self.assertIsNone(r)
+        self.assertLess(transcurrido, 0.35)
+        self.assertEqual(self.base.inserts[0][6], "sin_respuesta")
+
+    def test_texto_de_respuesta_ignora_function_call(self):
+        class Parte:
+            def __init__(self, texto=None, llamada=None):
+                self.text = texto
+                self.function_call = llamada
+
+        class Candidate:
+            class Content:
+                parts = [Parte(llamada=object())]
+            content = Content()
+
+        class Respuesta:
+            candidates = [Candidate()]
+
+        self.assertEqual(wa_ia._texto_partes(Respuesta()), "")
+
+    def test_texto_de_respuesta_no_revienta_si_text_lanza(self):
+        class Parte:
+            function_call = None
+
+            @property
+            def text(self):
+                raise ValueError("sin texto")
+
+        class Candidate:
+            class Content:
+                parts = [Parte()]
+            content = Content()
+
+        class Respuesta:
+            candidates = [Candidate()]
+
+        self.assertEqual(wa_ia._texto_partes(Respuesta()), "")
 
 
 # ─── Prompt ─────────────────────────────────────────────────────────────────

@@ -2822,16 +2822,26 @@ def get_ai_config() -> dict:
     """Return the stored AI provider configuration (provider, api_key, model)."""
     defaults = {'provider': 'google_gemini', 'api_key': '', 'model': 'gemini-2.0-flash'}
     try:
-        with get_connection() as conn:
-            with conn.cursor(as_dict=True) as cur:
-                cur.execute("SELECT TOP 1 Provider, ApiKey, Model FROM HUB_AIConfig ORDER BY Id ASC")
-                row = cur.fetchone()
-                if row:
-                    return {
-                        'provider': (row['Provider'] or 'google_gemini').strip(),
-                        'api_key':  (row['ApiKey']  or '').strip(),
-                        'model':    (row['Model']   or 'gemini-2.0-flash').strip(),
-                    }
+        # `get_connection()` cachea UNA conexion por hilo: abrirla con `with`
+        # la cierra y deja muerta la de quien llama (el bot de WhatsApp la
+        # comparte en el mismo hilo y despues falla con "Connection is
+        # closed"). Solo se cierra el cursor.
+        conn = get_connection()
+        cur = conn.cursor(as_dict=True)
+        try:
+            cur.execute("SELECT TOP 1 Provider, ApiKey, Model FROM HUB_AIConfig ORDER BY Id ASC")
+            row = cur.fetchone()
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if row:
+            return {
+                'provider': (row['Provider'] or 'google_gemini').strip(),
+                'api_key':  (row['ApiKey']  or '').strip(),
+                'model':    (row['Model']   or 'gemini-2.0-flash').strip(),
+            }
     except Exception as e:
         print(f"get_ai_config error: {e}")
     return defaults
