@@ -128,6 +128,25 @@ WORKERS_SPEC = {
            ayuda="Es de madrugada a propósito: no compite con la bandeja "
                  "del panel. Borra en lotes de 500 para no bloquear la tabla."),
     ],
+    "wa_indice_busqueda": [
+        _f("WA_BUSQUEDA_CICLO_SEG", "Intervalo de revisión", "number", "env",
+           default=86400, min=3600, max=604800, unidad="seg",
+           ayuda="Cada cuántos segundos revisa si el índice tiene más de 24 h. "
+                 "El worker construye uno nuevo al arrancar si falta o está "
+                 "viejo."),
+        _f("WA_BUSQUEDA_DB", "Archivo del índice", "text", "env",
+           default="/data/busqueda_archivos.db",
+           ayuda="SQLite local con los archivos del repositorio. Vive en el "
+                 "volumen /data para sobrevivir a recrear el contenedor."),
+        _f("WA_BUSQUEDA_LOTE", "Filas por lote", "number", "env",
+           default=2000, min=100, max=10000, unidad="filas",
+           ayuda="Cuántas filas de HUB_FileIndex lee por vuelta. Pagina por Id "
+                 "y escribe lote a lote: nunca carga la tabla completa en RAM."),
+        _f("construccion", "Construcción atómica", "const", "const",
+           valor="archivo temporal + os.replace al terminar",
+           ayuda="Si un lote falla, aborta y deja intacto el índice anterior. "
+                 "La búsqueda del bot nunca consulta SQL Server."),
+    ],
     "wa_recordatorios": [
         _f("WA_REC_CICLO_SEG", "Intervalo de revisión", "number", "env",
            default=900, min=60, max=86400, unidad="seg",

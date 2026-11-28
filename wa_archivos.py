@@ -2,34 +2,35 @@
 Busqueda de archivos del repositorio para el bot de WhatsApp
 ============================================================
 
-`buscar(usuario_id, consulta, limite=5, conn=None)` devuelve los archivos de
-`HUB_FileIndex` (el indice que llena `file_indexer` desde el Fileserver) que se
-parecen a `consulta` en el nombre o en la ruta.
+`buscar(usuario_id, consulta, limite=5, conn=None)` devuelve los archivos del
+repositorio que se parecen a `consulta` en el nombre o en la carpeta.
+
+**La busqueda NO toca SQL Server.** `HUB_FileIndex` (562 mil filas) se cuelga
+en `ECCSA_Admon` (sin RAM, sin full-text), asi que el indice vive en SQLite
+dentro del contenedor (`wa_indice_busqueda.py`, `/data/busqueda_archivos.db`)
+y lo reconstruye el worker `wa_indice_busqueda`. El parametro `conn` se
+mantiene por compatibilidad con el llamador, pero ya no se usa.
 
 Contrato:
 
     buscar(usuario_id, consulta, limite=5, conn=None) -> list[dict]
 
 - Solo personal registrado: el llamador ya valida el telefono, aqui se exige
-  un `usuario_id` entero y positivo. Con 0, None o un texto no se toca la base.
-- Se busca con `LIKE %consulta%` en `Nombre` y en `RutaCompleta`, solo archivos
-  (`EsCarpeta = 0`), del mas reciente al mas viejo (`FechaModificado DESC`) y
-  como maximo `limite` resultados (1..10).
-- Una consulta de menos de 3 caracteres devuelve lista vacia: con una o dos
-  letras el `LIKE` arrastra media tabla y no sirve de nada.
-- `%`, `_` y `[` escritos por el usuario se escapan: sin eso buscarian
-  "cualquier cosa" y devolverian el repositorio entero.
+  un `usuario_id` entero y positivo. Con 0, None o un texto no se consulta.
+- Se busca en el indice local, del mas reciente al mas viejo, y como maximo
+  `limite` resultados (1..10). Una consulta de menos de 3 caracteres devuelve
+  lista vacia: con una o dos letras el indice arrastra medio repositorio.
 - Cada resultado es `{nombre, carpeta, fecha, extension, tamano}`.
   `carpeta` es `RutaPadre` y NUNCA se devuelve `RutaCompleta`: el bot no debe
   repartir la ruta del servidor. `fecha` viene corta («12 nov»); si el archivo
   es de otro anio, lleva el anio.
-- Cualquier error de base devuelve lista vacia y se registra en el log. Este
+- Si el indice no existe o esta roto, devuelve lista vacia y lo registra. Este
   modulo nunca lanza: el bot prefiere decir que no encontro nada antes que
   quedarse callado.
 
     python -m unittest tests.test_wa_archivos -v
 """
-from datetime import datetime
+from datetime import date, datetime
 
 from tz_mx import now_mx
 
@@ -40,16 +41,6 @@ LIMITE_DEFECTO = 5
 
 MESES = ("ene", "feb", "mar", "abr", "may", "jun",
          "jul", "ago", "sep", "oct", "nov", "dic")
-
-# `TOP (%s)` y no `TOP %s`: pymssql manda el parametro como texto y SQL Server
-# pide parentesis para un TOP parametrizado.
-SQL_BUSCAR = """
-    SELECT TOP (%s) Nombre, RutaPadre, FechaModificado, Extension, Tamanio
-    FROM HUB_FileIndex
-    WHERE EsCarpeta = 0
-      AND (Nombre LIKE %s OR RutaCompleta LIKE %s)
-    ORDER BY FechaModificado DESC, Id DESC
-"""
 
 
 # ─── Utilidades ──────────────────────────────────────────────────────────────
@@ -63,40 +54,12 @@ def _propio(usuario_id):
     return numero if numero > 0 else None
 
 
-def _conexion(conn):
-    if conn is not None:
-        return conn
-    import eccsa_db
-    return eccsa_db.get_connection()
-
-
-def _filas(conn, sql, params):
-    cur = conn.cursor()
-    try:
-        cur.execute(sql, params)
-        return cur.fetchall() or []
-    finally:
-        try:
-            cur.close()
-        except Exception:
-            pass
-
-
 def _texto(valor, largo=None):
     """Cadena limpia (espacios colapsados) y, si se pide, recortada."""
     txt = " ".join(str(valor or "").split())
     if largo is not None and len(txt) > largo:
         return txt[:largo - 1].rstrip() + "…"
     return txt
-
-
-def _patron(consulta):
-    """
-    Patron LIKE con los comodines del usuario escapados: un `%` o un `_` escrito
-    a mano buscaria "cualquier cosa" y devolveria el repositorio entero.
-    """
-    limpio = consulta.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]")
-    return f"%{limpio}%"
 
 
 def _limite(valor):
@@ -110,6 +73,13 @@ def _limite(valor):
 def _fecha(valor, ahora=None):
     """Fecha corta de WhatsApp («12 nov»); con anio si no es el actual."""
     if isinstance(valor, datetime):
+        valor = valor.date()
+    elif isinstance(valor, str) and len(valor) >= 10 and valor[4] == "-":
+        try:
+            valor = date.fromisoformat(valor[:10])
+        except ValueError:
+            valor = None
+    if isinstance(valor, date):
         ahora = ahora or now_mx()
         mes = MESES[valor.month - 1]
         if valor.year == ahora.year:
@@ -129,10 +99,12 @@ def _tamanio(valor):
 
 def buscar(usuario_id, consulta, limite=LIMITE_DEFECTO, conn=None):
     """
-    Archivos del repositorio que se parecen a `consulta`.
+    Archivos del repositorio que se parecen a `consulta` (indice local).
 
-    Nunca lanza: ante cualquier error devuelve una lista vacia, porque el bot
-    prefiere decir "no encontre nada" que quedarse callado o caerse.
+    `conn` se acepta por compatibilidad con el llamador y no se usa: la
+    consulta va contra SQLite, nunca contra SQL Server. Nunca lanza: ante
+    cualquier error devuelve una lista vacia, porque el bot prefiere decir
+    "no encontre nada" que quedarse callado o caerse.
     """
     if _propio(usuario_id) is None:
         return []
@@ -141,18 +113,17 @@ def buscar(usuario_id, consulta, limite=LIMITE_DEFECTO, conn=None):
         return []
 
     try:
-        patron = _patron(consulta)
-        filas = _filas(_conexion(conn), SQL_BUSCAR,
-                       (_limite(limite), patron, patron))
+        import wa_indice_busqueda
+        filas = wa_indice_busqueda.buscar(consulta, limite=_limite(limite))
     except Exception as exc:
-        print(f"[wa_archivos] no se pudo buscar en el repositorio: {exc}")
+        print(f"[wa_archivos] no se pudo buscar en el indice local: {exc}")
         return []
 
     ahora = now_mx()
     return [{
-        "nombre": _texto(f[0]),
-        "carpeta": _texto(f[1]),
-        "fecha": _fecha(f[2], ahora),
-        "extension": _texto(f[3]),
-        "tamano": _tamanio(f[4]),
+        "nombre": _texto(f.get("nombre")),
+        "carpeta": _texto(f.get("carpeta")),
+        "fecha": _fecha(f.get("fecha"), ahora),
+        "extension": _texto(f.get("extension")),
+        "tamano": _tamanio(f.get("tamano")),
     } for f in filas]

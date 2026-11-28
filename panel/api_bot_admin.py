@@ -9,6 +9,7 @@ Volt). Aquí vive la pantalla `/bot` del SPA:
                                            respuesta?}
   GET  /api/panel/bot/metricas?dias=7
   GET  /api/panel/bot/acciones?limite=50
+  GET  /api/panel/bot/archivos
 
 Las preguntas las escribe el bot en `HUB_BotPreguntas` (migración 0075); las
 métricas las guarda `wa_metricas.py` en `HUB_BotMetricas` (migración 0076).
@@ -241,7 +242,25 @@ def _acciones(handler, params, cuerpo):
     return 200, {"items": items, "total": len(items), "limite": limite}
 
 
+# ── índice local de archivos ─────────────────────────────────────────────────
+def _archivos(handler, params, cuerpo):
+    """GET /api/panel/bot/archivos — estado del índice del buscador."""
+    _user, error = _api._sesion(handler)
+    if error:
+        return error
+
+    # Se importa por demanda, igual que `wa_metricas`: las pruebas doblan el
+    # estado sin abrir SQLite.
+    try:
+        from wa_indice_busqueda import estado
+        return 200, dict(estado() or {})
+    except Exception as e:
+        log.warning("no se pudo leer el índice de archivos: %s", e)
+        return 500, {"error": "No se pudo leer el índice de archivos."}
+
+
 registrar("GET", r"/api/panel/bot/preguntas", _preguntas)
 registrar("POST", r"/api/panel/bot/preguntas/(?P<id>\d+)", _accion)
 registrar("GET", r"/api/panel/bot/metricas", _metricas)
 registrar("GET", r"/api/panel/bot/acciones", _acciones)
+registrar("GET", r"/api/panel/bot/archivos", _archivos)

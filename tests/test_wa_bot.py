@@ -21,6 +21,7 @@ La base se dobla en memoria: no se toca SQL Server.
 """
 import os
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from urllib.parse import quote
@@ -274,8 +275,8 @@ class BotWa(unittest.TestCase):
 
 # ─── Búsqueda de archivos del repositorio ────────────────────────────────────
 #
-# Doble de `HUB_FileIndex`: el bot contesta con la lista, no con una redacción
-# libre, y solo a personal registrado.
+# El bot busca en el índice SQLite local (wa_indice_busqueda), no en SQL
+# Server. El doble de HUB_FileIndex solo sirve para construir ese índice.
 
 class BaseRepositorio:
     def __init__(self):
@@ -298,12 +299,6 @@ class BaseRepositorio:
         return self._siguiente
 
 
-def _coincide_archivo(texto, patron):
-    limpio = (patron[1:-1].replace("[[]", "[").replace("[%]", "%")
-              .replace("[_]", "_"))
-    return limpio.casefold() in str(texto or "").casefold()
-
-
 class CursorRepositorio:
     def __init__(self, base):
         self.base = base
@@ -316,18 +311,14 @@ class CursorRepositorio:
         base.sqls.append((q, tuple(params)))
         self.todas, self.una = [], None
         if "FROM HUB_FILEINDEX" in q:
-            limite, patron_nombre, patron_ruta = params
-            filas = [
-                a for a in base.archivos
-                if not a["EsCarpeta"]
-                and (_coincide_archivo(a["Nombre"], patron_nombre)
-                     or _coincide_archivo(a["RutaCompleta"], patron_ruta))
-            ]
-            filas.sort(key=lambda a: a["FechaModificado"], reverse=True)
+            lote, ultimo_id = params
+            filas = [a for a in base.archivos
+                     if not a["EsCarpeta"] and a["Id"] > ultimo_id]
+            filas.sort(key=lambda a: a["Id"])
             self.todas = [
-                (a["Nombre"], a["RutaPadre"], a["FechaModificado"],
-                 a["Extension"], a["Tamanio"])
-                for a in filas[:int(limite)]
+                (a["Id"], a["Nombre"], a["RutaPadre"], a["Extension"],
+                 a["FechaModificado"], a["Tamanio"])
+                for a in filas[:int(lote)]
             ]
 
     def fetchall(self):
@@ -358,9 +349,25 @@ class BotWaArchivos(unittest.TestCase):
         self.conn = ConexionRepositorio(self.base)
         self._azar = wa_bot.random.random
         wa_bot.random.random = lambda: 0.0
+        self._tmp = tempfile.TemporaryDirectory()
+        self._ruta = os.path.join(self._tmp.name, "busqueda_archivos.db")
+        self._env = os.environ.get("WA_BUSQUEDA_DB")
+        os.environ["WA_BUSQUEDA_DB"] = self._ruta
 
     def tearDown(self):
         wa_bot.random.random = self._azar
+        if self._env is None:
+            os.environ.pop("WA_BUSQUEDA_DB", None)
+        else:
+            os.environ["WA_BUSQUEDA_DB"] = self._env
+        self._tmp.cleanup()
+
+    def construir_indice(self):
+        import wa_indice_busqueda
+        wa_indice_busqueda.construir(conn=self.conn, ruta=self._ruta)
+
+    def _busquedas_repositorio(self):
+        return [s for s, _ in self.base.sqls if "HUB_FILEINDEX" in s]
 
     def responder(self, texto, telefono=REGISTRADO):
         return wa_bot.responder(CHAT, telefono, texto, kb=self.kb,
@@ -369,6 +376,7 @@ class BotWaArchivos(unittest.TestCase):
     def test_01_busca_el_manual_y_liga_a_field(self):
         self.base.archivo("Manual PLC Siemens.pdf",
                           ruta_padre="/Aplicaciones/Siemens")
+        self.construir_indice()
         r = self.responder("busca el manual del PLC")
         self.assertIn("Encontré esto en el repositorio:", r)
         self.assertIn("Manual PLC Siemens.pdf", r)
@@ -380,36 +388,36 @@ class BotWaArchivos(unittest.TestCase):
     def test_02_busca_el_archivo_en_el_repositorio(self):
         self.base.archivo("Cotizacion Fersinsa.xlsx",
                           ruta_padre="/Shared/Ventas")
+        self.construir_indice()
         r = self.responder("dónde está el archivo de Fersinsa")
         self.assertIn("Cotizacion Fersinsa.xlsx", r)
         self.assertIn(wa_bot.REPOSITORIO_URL + "fersinsa", r)
 
     def test_03_sin_resultados_mensaje_claro(self):
         self.base.archivo("Manual PLC Siemens.pdf")
+        self.construir_indice()
         r = self.responder("busca el documento de Hidraulica")
         self.assertIn("No encontré archivos de «hidraulica» en el repositorio.",
                       r)
 
-    def _busquedas(self):
-        return [s for s, _ in self.base.sqls if "HUB_FILEINDEX" in s]
-
     def test_04_query_corta_pide_la_consulta(self):
         r = self.responder("busca el pdf")
         self.assertIn("Dime qué archivo buscar", r)
-        self.assertEqual(self._busquedas(), [])
+        self.assertEqual(self._busquedas_repositorio(), [])
 
     def test_05_desconocido_no_ve_el_repositorio(self):
         self.base.archivo("Manual PLC Siemens.pdf")
         r = wa_bot.responder(CHAT, DESCONOCIDO, "busca el manual del PLC",
                              kb=self.kb, conn=self.conn)
         self.assertNotIn("Manual PLC Siemens.pdf", r)
-        self.assertEqual(self._busquedas(), [])
+        self.assertEqual(self._busquedas_repositorio(), [])
 
     def test_06_lista_se_recorta_a_ochocientos(self):
         for i in range(1, 6):
             self.base.archivo(f"Manual PLC Siemens capitulo {i} de "
                               f"mantenimiento industrial extenso.pdf",
                               ruta_padre="/Aplicaciones/Siemens/Manuales")
+        self.construir_indice()
         r = self.responder("busca el manual del PLC")
         self.assertLessEqual(len(r), wa_bot.MAX_RESPUESTA)
         self.assertIn(wa_bot.REPOSITORIO_URL, r)

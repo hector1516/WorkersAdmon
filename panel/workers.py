@@ -205,6 +205,20 @@ CATALOGO = {
             "bloquear la bandeja del panel. Se apaga con wa_purga_activa=0 y "
             "fuera de 03:00-03:30 hora México no hace nada."),
     },
+    # ── Índice local para la búsqueda de archivos del bot ─────────────────────
+    "wa_indice_busqueda": {
+        "desc": "Índice local de archivos para el bot",
+        "cadencia": "al arrancar · cada 24 h",
+        "app": "WhatsApp",
+        "descripcion": (
+            "Reconstruye /data/busqueda_archivos.db desde HUB_FileIndex para "
+            "que el bot busque archivos sin tocar SQL Server, que se cuelga "
+            "con 562 mil filas y sin RAM. Lee por lotes de 2000 paginando por "
+            "Id (nunca OFFSET ni ORDER BY de fecha) y escribe en un archivo "
+            "temporal con os.replace al final: si un lote falla, el índice "
+            "bueno anterior se conserva. Con FTS5 busca por prefijo; si SQLite "
+            "no lo trae, queda un índice normal y búsqueda LIKE."),
+    },
     # ── Recordatorios proactivos del bot de WhatsApp (fase C) ─────────────────
     "wa_recordatorios": {
         "desc": "Recordatorios de WhatsApp (km, vales y resumen del lunes)",
