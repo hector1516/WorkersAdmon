@@ -69,10 +69,10 @@ MAX_FOLIO = 20
 # ─── Textos ──────────────────────────────────────────────────────────────────
 TEXTO_FOTO = ("Con gusto te registro el ticket de OxxoGas. "
               "Mándame la foto del ticket, donde vengan el folio y la estación.")
-TEXTO_FOLIO = ("Gracias, ya tengo la foto. ¿Cuál es el folio del ticket? "
+TEXTO_FOLIO = ("No pude leer el folio en la foto. ¿Me lo pasas? "
                "Son los números que están junto al código de barras.")
-TEXTO_ESTACION = ("¿En qué estación cargaste? "
-                  "Escribe el nombre tal como viene en el ticket.")
+TEXTO_ESTACION = ("Tampoco alcancé a leer la estación. ¿En qué estación "
+                  "cargaste? Escríbela como viene en el ticket.")
 TEXTO_CANCELADO = "Cancelé el registro del ticket. No se guardó nada."
 TEXTO_NO_IMAGEN = ("Para el ticket necesito una imagen del comprobante "
                    "(JPG o PNG). Ese archivo no lo puedo usar como foto.")
@@ -496,6 +496,30 @@ def _preparar(usuario, datos, conn):
     return None
 
 
+def _leer_foto(datos, adjunto):
+    """
+    Completa folio y estación leyéndolos de la foto, como hace Field.
+
+    Si la IA no los encuentra, se dejan vacíos y el flujo los pide a mano.
+    """
+    if not _imagen(adjunto) or (datos.get("folio") and datos.get("estacion")):
+        return datos
+    ruta = str(adjunto.get("ruta") or "").strip()
+    if not ruta:
+        return datos
+    try:
+        import wa_ocr
+        leido = wa_ocr.extraer(ruta)
+    except Exception as exc:
+        _log(f"sin OCR del ticket: {exc}")
+        return datos
+    if leido.get("folio") and not datos.get("folio"):
+        datos["folio"] = leido["folio"]
+    if leido.get("estacion") and not datos.get("estacion"):
+        datos["estacion"] = leido["estacion"]
+    return datos
+
+
 def _avanzar(estado, usuario, datos, conn):
     """Guarda el avance y devuelve la siguiente pregunta (o el cierre)."""
     paso = _siguiente(datos)
@@ -519,6 +543,7 @@ def _iniciar(datos_mensaje, usuario, adjunto, texto, conn):
     datos = _leer_datos(texto)
     if adjunto is not None:
         datos["adjunto"] = _adjunto_limpio(adjunto)
+        datos = _leer_foto(datos, adjunto)
     return _avanzar(estado, usuario, datos, conn)
 
 
@@ -532,6 +557,7 @@ def _continuar(estado, usuario, texto, norm, adjunto, conn):
         if not _imagen(adjunto):
             return TEXTO_NO_IMAGEN
         datos["adjunto"] = _adjunto_limpio(adjunto)
+        datos = _leer_foto(datos, adjunto)
 
     datos.update(_leer_datos(texto))
 
