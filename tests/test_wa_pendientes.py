@@ -43,6 +43,7 @@ class BaseFalsa:
                                  #  Eliminado, IdReporte)
         self.tickets = []        # (Id, IdUsuario, IdSolicitudVale)
         self.materiales = []     # (Folio, Color, Fecha)
+        self.nombre = "Hector"
         self.config = None
         self.errores = []        # fragmentos de SQL que deben fallar
         self.sqls = []
@@ -100,6 +101,9 @@ class CursorFalso:
             total = sum(1 for t in base.tickets
                         if t[1] == yo and t[2] is None)
             self.una = (total,)
+
+        elif "FROM HUB_USERS" in q:
+            self.una = (base.nombre,)
 
         elif "FROM INDICEMATERIALES" in q:
             corte = params[0]

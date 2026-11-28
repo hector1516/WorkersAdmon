@@ -70,7 +70,7 @@ SQL_TICKETS = """
 SQL_COTIZACIONES = """
     SELECT COUNT(*), MIN(Fecha)
     FROM IndiceMateriales
-    WHERE Color = 0 AND Fecha < %s
+    WHERE Color = 0 AND Fecha < %s AND Elaboro LIKE %s
 """
 
 COTIZACIONES_DIAS = 7
@@ -191,7 +191,14 @@ def _bul_cotizaciones(conn, usuario_id):
         return None
 
     corte = now_mx() - timedelta(days=COTIZACIONES_DIAS)
-    fila = _una(conn, SQL_COTIZACIONES, (corte,))
+    nombre = ""
+    try:
+        fila_nombre = _una(conn, "SELECT Nombre FROM HUB_Users WHERE Id = %s",
+                           (int(usuario_id),))
+        nombre = str(fila_nombre[0] or "").strip() if fila_nombre else ""
+    except Exception:
+        nombre = ""
+    fila = _una(conn, SQL_COTIZACIONES, (corte, f"%{nombre}%")) if nombre else None
     total = _entero(fila[0]) if fila else 0
     if total <= 0:
         return None
