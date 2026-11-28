@@ -182,11 +182,14 @@ def _mandar(fila, grupo):
 
 def _tecnicos(id_reporte):
     """
-    Teléfonos con WhatsApp de los técnicos del reporte.
+    Teléfonos con WhatsApp del creador y de los técnicos del reporte.
 
-    El reporte no guarda un `IdUsuario` de creador; los involucrados están en
-    `ReportesServicioTecnicos`, la misma tabla que usa Field para el push.
+    Los involucrados están en `ReportesServicioTecnicos`, la misma tabla que
+    usa Field para el push. Los reportes recientes no siempre la llenan, así
+    que también se resuelve el nombre de `ReportesServicio.Tecnico` contra
+    `HUB_Users`, igual que hace Field para avisar al creador.
     """
+    vistos = {}
     try:
         with db.get_connection() as conn:
             with conn.cursor(as_dict=True) as cur:
@@ -198,10 +201,30 @@ def _tecnicos(id_reporte):
                     JOIN HUB_Users u ON u.Id = rt.IdUsuario
                     WHERE rt.IdReporte = %s
                 """, (int(id_reporte),))
-                return cur.fetchall() or []
+                for fila in cur.fetchall() or []:
+                    telefono = str(fila.get('Telefono') or '').strip()
+                    if telefono:
+                        vistos[telefono] = fila.get('Nombre')
+
+                cur.execute("""
+                    SELECT TOP 1 u.Nombre, w.Telefono
+                    FROM ReportesServicio r
+                    JOIN HUB_Users u
+                      ON LTRIM(RTRIM(u.Nombre)) = LTRIM(RTRIM(r.Tecnico))
+                     AND u.Activo = 1
+                    JOIN HUB_UsuariosWhatsapp w
+                      ON w.IdUsuario = u.Id AND w.Activo = 1
+                    WHERE r.IdReporte = %s
+                    ORDER BY u.Id
+                """, (int(id_reporte),))
+                fila = cur.fetchone()
+                if fila and str(fila.get('Telefono') or '').strip():
+                    vistos.setdefault(str(fila['Telefono']).strip(),
+                                      fila.get('Nombre'))
     except Exception as e:
         print(f"  [{WORKER}] no se pudieron leer los técnicos de {id_reporte}: {e}")
-        return []
+    return [{'Nombre': nombre, 'Telefono': telefono}
+            for telefono, nombre in vistos.items()]
 
 
 def texto_tecnico(nombre, datos, id_reporte):
