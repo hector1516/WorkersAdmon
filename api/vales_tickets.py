@@ -122,3 +122,87 @@ def vale_con_ticket(cur, vale_id: int):
         WHERE s.Id = %s
     """, (vale_id,))
     return cur.fetchone()
+
+
+def registrar_ticket(cur, folio, estacion, imagen, imagen_nombre, id_vehiculo,
+                     id_usuario, descripcion="", id_cliente=None,
+                     id_solicitud_vale=None):
+    """Inserta el ticket con las mismas reglas que `POST /tickets` de Field.
+
+    Este es el camino único de alta: la ruta de la app y el bot de WhatsApp
+    (que captura el ticket con una foto) llaman aquí, así que un ticket
+    registrado por WhatsApp queda igual que uno capturado en Field: mismas
+    reglas, mismas columnas y el vale cerrado por `cerrar_vale`.
+
+    Devuelve `(True, {"id", "folio", "estacion"})` o `(False, "motivo")`.
+    **No** hace commit: el llamador es el dueño de la transacción y decide si
+    confirma o deshace (y ahí van la bitácora y los avisos).
+
+    Lo que NO valida aquí: que el vale sea del vehículo. Eso lo decide cada
+    llamador antes, porque el bot debe poder explicarlo en la conversación.
+    """
+    folio_val = str(folio or "").strip()
+    estacion_val = str(estacion or "").strip()
+    desc_val = str(descripcion or "").strip()
+    cliente_val = str(id_cliente or "").strip() or None
+    try:
+        vehiculo_val = int(id_vehiculo)
+        usuario_val = int(id_usuario)
+    except (TypeError, ValueError):
+        return False, "Falta el vehículo o el usuario del ticket."
+    try:
+        vale_val = int(id_solicitud_vale) if id_solicitud_vale not in (
+            None, "", "0", 0) else None
+    except (TypeError, ValueError):
+        vale_val = None
+
+    if not folio_val:
+        return False, "El folio del ticket es obligatorio."
+    if not estacion_val:
+        return False, "La estación es obligatoria."
+    if not imagen:
+        return False, "La foto del ticket es obligatoria."
+
+    previo = folio_ya_registrado(cur, folio_val)
+    if previo:
+        # Igual que la ruta: el folio identifica la carga y no se duplica.
+        otros = previo.get("Id") if isinstance(previo, dict) else previo[0]
+        return False, (f"El folio {folio_val} ya está registrado "
+                       f"(ticket #{otros}). No se puede registrar dos veces.")
+
+    # Heredar cliente y servicio/proyecto del vale enlazado cuando el ticket
+    # no los trae: son datos que viven en la solicitud del vale.
+    if vale_val:
+        cur.execute("SELECT IdCliente, Descripcion FROM HUB_SolicitudVales "
+                    "WHERE Id = %s", (vale_val,))
+        v = cur.fetchone()
+        if v:
+            if isinstance(v, dict):
+                cliente_vale = (v.get("IdCliente") or "")
+                desc_vale = (v.get("Descripcion") or "")
+            else:
+                cliente_vale, desc_vale = v[0] or "", v[1] or ""
+            cliente_vale = str(cliente_vale).strip()
+            desc_vale = str(desc_vale).strip()
+            if not cliente_val:
+                cliente_val = cliente_vale or None
+            if not desc_val:
+                desc_val = desc_vale
+
+    cur.execute("""
+        INSERT INTO HUB_OxxoGasTickets
+        (FolioTicket, Estacion, ImagenTicket, ImagenNombre, IdVehiculo, Descripcion,
+         IdCliente, IdUsuario, FechaRegistro, IdSolicitudVale)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, GETDATE(), %s);
+        SELECT CAST(SCOPE_IDENTITY() AS INT) AS new_id;
+    """, (folio_val, estacion_val, imagen, imagen_nombre or "ticket.jpg",
+          vehiculo_val, desc_val, cliente_val, usuario_val, vale_val))
+    fila = cur.fetchone()
+    if not fila:
+        return False, "No se pudo leer el ticket recién insertado."
+    nuevo_id = fila.get("new_id") if isinstance(fila, dict) else fila[0]
+
+    # El vale nunca es obligatorio, pero si se eligió uno se cierra con él.
+    cerrar_vale(cur, vale_val, nuevo_id)
+    return True, {"id": int(nuevo_id), "folio": folio_val,
+                  "estacion": estacion_val}

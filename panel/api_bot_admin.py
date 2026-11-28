@@ -8,10 +8,13 @@ Volt). Aquí vive la pantalla `/bot` del SPA:
   POST /api/panel/bot/preguntas/{id}   ← {accion:"resolver"|"descartar",
                                            respuesta?}
   GET  /api/panel/bot/metricas?dias=7
+  GET  /api/panel/bot/acciones?limite=50
 
 Las preguntas las escribe el bot en `HUB_BotPreguntas` (migración 0075); las
 métricas las guarda `wa_metricas.py` en `HUB_BotMetricas` (migración 0076).
-Este módulo solo lee y marca; no manda mensajes.
+Las acciones (lo que el bot escribió en Field por WhatsApp) las registra
+`wa_acciones.py` en `HUB_BotAcciones` (migración 0077): aquí solo se leen las
+últimas 50 para la bitácora. Este módulo no manda mensajes.
 
 Reglas (las mismas de `panel/api.py`):
 
@@ -180,6 +183,65 @@ def _metricas(handler, params, cuerpo):
     return 200, datos
 
 
+# ── acciones ejecutadas ──────────────────────────────────────────────────────
+def _fila_accion(fila):
+    """
+    Fila de HUB_BotAcciones → forma del SPA.
+
+    `Datos` es el JSON del flujo. Solo se expone lo que sirve para la
+    bitácora: el resultado y cuándo se cerró. Nada de rutas de archivos ni de
+    datos del vale.
+    """
+    import json
+
+    crudo = fila.get("Datos") or ""
+    datos = {}
+    try:
+        datos = json.loads(crudo) if crudo else {}
+    except Exception:
+        datos = {}
+    if not isinstance(datos, dict):
+        datos = {}
+    usuario = (fila.get("Usuario") or "").strip()
+    chat = (fila.get("ChatId") or "").strip()
+    return {
+        "id": fila.get("Id"),
+        "chat_id": chat,
+        "id_usuario": fila.get("IdUsuario"),
+        "usuario": usuario or chat or "Sin usuario",
+        "accion": (fila.get("Accion") or "").strip(),
+        "paso": (fila.get("Paso") or "").strip(),
+        "resultado": str(datos.get("resultado") or "").strip(),
+        "ticket": datos.get("ticket"),
+        "creado": _iso(fila.get("Creado")),
+        "actualizado": _iso(fila.get("Actualizado")),
+    }
+
+
+def _acciones(handler, params, cuerpo):
+    """GET /api/panel/bot/acciones — últimos 50 pasos del bot que escriben."""
+    _user, error = _api._sesion(handler)
+    if error:
+        return error
+
+    limite = _entero(_query(handler).get("limite"), LIMITE_DEFECTO)
+    limite = max(1, min(LIMITE_MAX, limite))
+    try:
+        filas = _rows(
+            "SELECT TOP (%s) a.Id, a.ChatId, a.IdUsuario, a.Accion, a.Paso, "
+            "       a.Datos, a.Creado, a.Actualizado, u.Nombre AS Usuario "
+            "FROM HUB_BotAcciones a "
+            "LEFT JOIN HUB_Users u ON u.Id = a.IdUsuario "
+            "ORDER BY a.Id DESC", (limite,))
+    except Exception as e:
+        log.warning("no se pudieron leer las acciones del bot: %s", e)
+        return 500, {"error": "No se pudieron leer las acciones del bot."}
+
+    items = [_fila_accion(f) for f in (filas or [])]
+    return 200, {"items": items, "total": len(items), "limite": limite}
+
+
 registrar("GET", r"/api/panel/bot/preguntas", _preguntas)
 registrar("POST", r"/api/panel/bot/preguntas/(?P<id>\d+)", _accion)
 registrar("GET", r"/api/panel/bot/metricas", _metricas)
+registrar("GET", r"/api/panel/bot/acciones", _acciones)

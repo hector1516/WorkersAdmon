@@ -445,6 +445,24 @@ def _identificar(telefono, kb):
     return None
 
 
+def identificar(telefono, kb=None):
+    """
+    Persona registrada que escribe desde `telefono`, o None.
+
+    Es la puerta pública de `_identificar`: la usan las acciones que escriben
+    en Field (`wa_acciones`) para resolver el `IdUsuario` por el teléfono,
+    igual que el resto del bot. Sin `kb` se lee la configuración (60 s de
+    cache); cualquier fallo devuelve None, que es el caso "desconocido".
+    """
+    try:
+        if kb is None:
+            kb = cargar_kb()
+        return _identificar(telefono, kb)
+    except Exception as exc:
+        print(f"[wa_bot] no se pudo identificar el telefono: {exc}")
+        return None
+
+
 def _buscar_personal(valor, kb):
     """Resuelve un id o un nombre de `wa_bot_rutas` contra el personal."""
     personal = [p for p in (kb.get("personal") or []) if isinstance(p, dict)]
@@ -834,6 +852,17 @@ def _auto_asignado(conn, usuario_id):
                 "placas": str(fila[2] or "").strip()}
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def auto_asignado(conn, usuario_id):
+    """
+    Vehículo asignado al usuario (`HUB_Automoviles.IdUsuarioAsignado`), o None.
+
+    Puerta pública de `_auto_asignado` para las acciones que escriben en Field
+    (`wa_acciones`): el ticket se registra contra el mismo auto que usa el
+    kilometraje, sin una segunda consulta que pueda decir otra cosa.
+    """
+    return _auto_asignado(conn, usuario_id)
 
 
 def _guardar_lectura(conn, usuario_id, auto_id, kilometros):

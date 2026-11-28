@@ -14,9 +14,18 @@ Esta fase guarda y, si la conversacion sigue en BOT, contesta:
   3. deduplica por id de mensaje (OpenWA reintenta si no recibe 200);
   4. inserta en `HUB_WhatsappEntrante` y asegura la fila del chat en
      `HUB_WhatsappConversaciones` (nueva en estado BOT);
-  5. si el chat esta en BOT, pide la respuesta a `wa_bot.responder()`, la manda
-     con `openwa_client.enviar_texto()` y guarda la salida (Direccion OUT);
+  5. si el chat esta en BOT, contesta: primero las acciones que escriben en
+     Field (`wa_acciones`, fase 5) y, si no hay accion, el bot de reglas
+     (`wa_bot.responder()`); la respuesta sale con `openwa_client.enviar_texto()`
+     y se guarda como salida (Direccion OUT);
   6. responde 200 rapido con un JSON minimo.
+
+Fase 5 (acciones): si el mensaje es una imagen o un documento de un usuario
+registrado, `wa_adjuntos` lo descarga de OpenWA (tope 10 MB) y guarda la
+referencia en `HUB_BotAdjuntos`. La accion de hoy es registrar el ticket de
+OxxoGas con esa foto (`wa_acciones`). Si la descarga falla, el webhook responde
+200 igual y avisa por el flujo normal: el mensaje ya esta guardado y la accion
+puede pedir la foto otra vez.
 
 El grupo de ECCSita se guarda en `HUB_GrupoMensajes` (ver `panel/eccsita.py`)
 con su semana ISO en hora de Mexico. `wa_grupo_captura = 0` apaga la captura.
@@ -198,23 +207,32 @@ def _autor(msg):
 
 TIPOS = {"chat": "text", "ptt": "audio", "document": "document"}
 
+# Tipos que pueden traer un archivo que una accion del bot usa.
+TIPOS_CON_ARCHIVO = ("image", "document")
+
 
 def _tipo(msg, texto):
-    """text, image, sticker, audio, video (o `otro` si no se reconoce)."""
+    """text, image, sticker, audio, video, document (o `otro` si no se reconoce)."""
     valor = _buscar(msg, ("type", "mediaType", "messageType"))
     if isinstance(valor, dict):
         valor = valor.get("_serialized") or valor.get("id")
     tipo = str(valor or "").strip().lower()
     tipo = TIPOS.get(tipo, tipo)
 
-    if tipo not in ("text", "image", "sticker", "audio", "video"):
+    if tipo not in ("text", "image", "sticker", "audio", "video", "document"):
         mimetype = str(_buscar(msg, ("mimetype", "mimeType")) or "").lower()
         for prefijo, nombre in (("image/", "image"), ("audio/", "audio"),
                                 ("video/", "video")):
             if mimetype.startswith(prefijo):
                 tipo = nombre
                 break
-    if tipo not in ("text", "image", "sticker", "audio", "video"):
+    if tipo == "document":
+        # La foto del ticket puede llegar "como archivo" (sin comprimir): si el
+        # MIME es de imagen, es una imagen para la accion.
+        mimetype = str(_buscar(msg, ("mimetype", "mimeType")) or "").lower()
+        if mimetype.startswith("image/"):
+            tipo = "image"
+    if tipo not in ("text", "image", "sticker", "audio", "video", "document"):
         tipo = "text" if texto else "otro"
     return tipo[:20]
 
@@ -409,6 +427,51 @@ def _guardar_salida(chat_id, telefono, texto):
         conn.close()
 
 
+def _adjunto(datos, usuario):
+    """
+    Descarga y guarda el archivo del mensaje, si lo trae y el autor esta
+    registrado. Devuelve lo que da `wa_adjuntos.recibir` o None.
+
+    Solo para usuarios registrados: un desconocido no puede disparar descargas.
+    Nunca lanza: si OpenWA o el disco fallan, la accion pedira la foto otra vez.
+    """
+    if datos.get("tipo") not in TIPOS_CON_ARCHIVO:
+        return None
+    try:
+        import wa_adjuntos
+        return wa_adjuntos.recibir(datos, usuario)
+    except Exception as exc:
+        print(f"[wa_webhook] no se pudo recibir el adjunto: {exc}")
+        return None
+
+
+def _respuesta(datos):
+    """
+    Arma la respuesta: primero la acción (fase 5), después las reglas.
+
+    Devuelve `(texto, origen)` con origen `"accion"` o `"bot"`: el anti-spam
+    de "misma respuesta hoy" solo aplica al bot. Una acción necesita poder
+    repetir la misma pregunta (el folio, la foto) tantas veces como haga falta.
+
+    Las acciones solo existen para usuarios registrados; los demás siguen
+    atendidos por `wa_bot`, igual que antes.
+    """
+    try:
+        import wa_acciones
+        usuario = wa_acciones.persona(datos.get("telefono"))
+        if usuario:
+            adjunto = _adjunto(datos, usuario)
+            respuesta = wa_acciones.atender(datos, persona=usuario,
+                                            adjunto=adjunto)
+            if respuesta:
+                return respuesta, "accion"
+    except Exception as exc:
+        print(f"[wa_webhook] la accion fallo y se ignora: {exc}")
+    import wa_bot
+    return wa_bot.responder(datos["chat_id"], datos["telefono"],
+                            datos["texto"]), "bot"
+
+
 def _contestarbot(datos):
     """
     Contesta el mensaje si el chat sigue en BOT. Nunca lanza: el webhook ya
@@ -425,23 +488,24 @@ def _contestarbot(datos):
             print(f"[wa_webhook] no se contesta {datos['chat_id']}: "
                   f"limite por hora alcanzado ({motivo}); queda para una persona")
             return
-        import wa_bot
         from openwa_client import enviar_texto
 
-        respuesta = wa_bot.responder(datos["chat_id"], datos["telefono"],
-                                     datos["texto"])
+        respuesta, origen = _respuesta(datos)
         if not respuesta:
             return
         # Antes de mandar: si ya salió hoy el mismo texto a este chat, no se
-        # repite. Evita que el bot conteste lo mismo en cada mensaje.
-        try:
-            import wa_envios
-            if wa_envios.repetido(datos["chat_id"], respuesta,
-                                  conn=db.get_connection()):
-                print("[wa_webhook] respuesta repetida hoy; no se envía")
-                return
-        except Exception:
-            pass
+        # repite. Evita que el bot conteste lo mismo en cada mensaje. Las
+        # acciones quedan fuera: su pregunta («¿cuál es el folio?») se repite
+        # a propósito mientras el flujo avanza.
+        if origen == "bot":
+            try:
+                import wa_envios
+                if wa_envios.repetido(datos["chat_id"], respuesta,
+                                      conn=db.get_connection()):
+                    print("[wa_webhook] respuesta repetida hoy; no se envía")
+                    return
+            except Exception:
+                pass
         ok, detalle = enviar_texto(datos["chat_id"], respuesta)
         if not ok:
             print(f"[wa_webhook] no se pudo enviar la respuesta: {detalle}")

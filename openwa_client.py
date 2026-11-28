@@ -9,6 +9,7 @@ Endpoints que usa este modulo (leidos del Swagger, no adivinados):
 
     GET  /api/health
     GET  /api/sessions/{id}/groups
+    GET  /api/sessions/{id}/messages/{chatId}/{messageId}/media
     POST /api/sessions/{id}/messages/send-text
     POST /api/sessions/{id}/messages/send-document
     POST /api/sessions/{id}/messages/send-image
@@ -408,6 +409,105 @@ def telefono_de_contacto(chat_id, base=None, clave=None, session_id=None, sesion
     if not ok or not isinstance(datos, dict):
         return ''
     return ''.join(c for c in str(datos.get('phone') or '') if c.isdigit())
+
+
+# ── Media entrante ───────────────────────────────────────────────────────────
+
+# Tope de un adjunto que se guarda para una accion del bot (la foto del
+# ticket). El mismo limite se repite en `wa_adjuntos`: ahi se rechaza antes de
+# tocar el disco.
+MAX_MEDIA = 10 * 1024 * 1024
+
+
+def _nombre_de(respuesta, defecto=''):
+    """Nombre del archivo que trae `Content-Disposition`, si lo trae."""
+    cabecera = ''
+    try:
+        cabecera = respuesta.headers.get('Content-Disposition') or ''
+    except Exception:
+        return defecto
+    for trozo in cabecera.split(';'):
+        trozo = trozo.strip()
+        if trozo.lower().startswith('filename='):
+            return trozo.split('=', 1)[1].strip().strip('"\'') or defecto
+    return defecto
+
+
+def _pedir_media(url, headers, sesion, maximo):
+    """
+    GET de los bytes de un mensaje. Devuelve
+    `(ok, datos, mimetype, nombre, detalle)` y nunca deja escapar excepcion.
+
+    Se lee por bloques y se corta al pasar de `maximo`: una foto de 40 MB no
+    debe llenar el disco del contenedor ni la memoria del worker.
+    """
+    http = sesion or requests
+    clave = headers.get('X-API-Key')
+    try:
+        r = http.get(url, headers=headers, stream=True, timeout=60)
+        try:
+            if not (200 <= r.status_code < 300):
+                return (False, None, '', '',
+                        f'HTTP {r.status_code}: {_limpiar_detalle(r.text, clave)}')
+            mimetype = ((r.headers.get('Content-Type') or '')
+                        .split(';')[0].strip().lower())
+            nombre = _nombre_de(r, '')
+            datos = b''
+            for bloque in r.iter_content(chunk_size=64 * 1024):
+                if not bloque:
+                    continue
+                datos += bloque
+                if len(datos) > maximo:
+                    return (False, None, mimetype, nombre,
+                            f'el archivo pasa de {maximo // (1024 * 1024)} MB')
+            if not datos:
+                return False, None, mimetype, nombre, 'la respuesta vino vacia'
+            return True, datos, mimetype, nombre, 'ok'
+        finally:
+            try:
+                r.close()
+            except Exception:
+                pass
+    except Exception as e:
+        return False, None, '', '', f'{type(e).__name__}: {_limpiar_detalle(e, clave)}'
+
+
+def descargar_media(chat_id, id_mensaje, base=None, clave=None, session_id=None,
+                    sesion=None, maximo=MAX_MEDIA):
+    """
+    Bytes del adjunto de un mensaje entrante.
+
+    La ruta documentada lleva el chat en medio
+    (`/messages/{chatId}/{messageId}/media`); las versiones viejas de OpenWA
+    solo llevan el id del mensaje. Se prueban las dos, igual que en
+    `listar_grupos`, para no depender de la version instalada.
+    """
+    cfg = {'api_key': clave or '', 'base_url': base or BASE_POR_DEFECTO,
+           'session_id': session_id or ''}
+    if base is None and clave is None and session_id is None:
+        cfg = obtener_config()
+    if not cfg.get('api_key'):
+        return False, None, '', '', ('falta la API key de OpenWA: pegala en '
+                                     'Notificaciones > Conexion > OpenWA')
+    if not cfg.get('session_id'):
+        return False, None, '', '', 'falta el id de sesion de OpenWA'
+    if not chat_id or not id_mensaje:
+        return False, None, '', '', 'sin chatId o sin id de mensaje'
+
+    raiz = (cfg.get('base_url') or BASE_POR_DEFECTO).rstrip('/')
+    ses = cfg['session_id']
+    chat = urllib.parse.quote(str(chat_id), safe='')
+    mensaje = urllib.parse.quote(str(id_mensaje), safe='')
+    headers = {'X-API-Key': cfg['api_key']}
+    primero = None
+    for url in (f'{raiz}/api/sessions/{ses}/messages/{chat}/{mensaje}/media',
+                f'{raiz}/api/sessions/{ses}/messages/{mensaje}/media'):
+        ok, datos, mimetype, nombre, detalle = _pedir_media(
+            url, headers, sesion, maximo)
+        if ok:
+            return True, datos, mimetype, nombre, detalle
+        primero = primero or detalle
+    return False, None, '', '', primero or 'no se pudo descargar el adjunto'
 
 
 def _enviar_archivo(sufijo, chat_id, datos, nombre, caption, mimetype,
