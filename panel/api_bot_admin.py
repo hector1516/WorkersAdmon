@@ -181,6 +181,14 @@ def _metricas(handler, params, cuerpo):
 
     datos = dict(datos or {})
     datos["dias"] = dias
+    # Uso de IA del día: es lo que permite presupuestar y ver si el tope frena.
+    try:
+        from wa_ia_uso import resumen as resumen_ia
+        datos["ia_uso"] = resumen_ia()
+    except Exception as e:
+        log.warning("no se pudo leer el uso de IA: %s", e)
+        datos["ia_uso"] = {"llamadas": 0, "maximo": 0, "restante": 0,
+                           "por_proveedor": [], "por_motivo": []}
     return 200, datos
 
 

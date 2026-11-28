@@ -39,6 +39,8 @@ TIMEOUT_S = 8
 
 # La IA solo pule textos cortos; lo largo se manda tal cual.
 MAX_TEXTO = 600
+# Por debajo de esto, pulir no aporta y cuesta una llamada de IA.
+MIN_TEXTO_PULE = 80
 
 # Crecimiento maximo tolerado sobre el original.
 MAX_CRECIMIENTO = 0.20
@@ -171,7 +173,15 @@ def se_pule(texto):
         return False
     if len(texto) > MAX_TEXTO:
         return False
+    if len(texto) < MIN_TEXTO_PULE:
+        return False
     bajo = texto.lower()
+    # Un enlace se manda tal cual: la IA no debe tocarlo y no hay nada que pulir.
+    if "http://" in bajo or "https://" in bajo:
+        return False
+    # Una pregunta es una acción o un menú: se manda exacta.
+    if texto.rstrip().endswith("?"):
+        return False
     if "partidas:" in bajo:
         return False
     # El roast y la explicacion se mandan tal cual: la IA los suavizaba y
@@ -284,12 +294,23 @@ def _pausar_ia(motivo):
     print(f"[wa_redaccion] IA en pausa {SIN_IA_SEG} s: {motivo}")
 
 
+def _registrar_uso(proveedor, motivo, ok=True):
+    """Apunta la llamada en HUB_IaUso; un fallo de métricas no estorba."""
+    try:
+        import wa_ia_uso
+        wa_ia_uso.registrar(proveedor, motivo, ok=ok)
+    except Exception as exc:
+        print(f"[wa_redaccion] sin registro de uso: {exc}")
+
+
 def _respaldar(original, kb=None):
     """Intenta OpenRouter (gratuito) cuando Gemini falló. Nunca lanza."""
     try:
         import wa_openrouter
-        if not wa_openrouter.disponible():
+        import wa_ia_uso
+        if not wa_openrouter.disponible() or not wa_ia_uso.puede():
             return original
+        wa_ia_uso.registrar("openrouter", "redaccion")
         nuevo = wa_openrouter.responder(PROMPT, original)
         if not _valida(original, nuevo):
             return original
@@ -312,6 +333,12 @@ def mejorar(texto, kb=None):
             return texto
         if _ia_en_pausa():
             return texto
+        try:
+            import wa_ia_uso
+            if not wa_ia_uso.puede():
+                return texto
+        except Exception:
+            pass
 
         cfg = _config_ia(kb) or {}
         provider = str(cfg.get("provider") or PROVEEDOR).strip().lower()
@@ -321,6 +348,7 @@ def mejorar(texto, kb=None):
             return _respaldar(original, kb)
 
         try:
+            _registrar_uso("gemini", "redaccion")
             nuevo = _llamar(_prompt(original), api_key, modelo)
         except Exception as exc:
             # Tiempo agotado o proveedor caido: se intenta el respaldo antes de

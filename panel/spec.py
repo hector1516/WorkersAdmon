@@ -560,6 +560,10 @@ BOT_SPEC = [
        clave="openrouter_api_key", default="", app="workersadmon",
        ayuda="Clave sk-or-... de OpenRouter. Nunca se muestra; vacío = no "
              "cambiar."),
+    _f("ia_max_dia", "Tope diario de IA", "number", "hub_config",
+       clave="ia_max_dia", default=250, min=1, max=5000, app="workersadmon",
+       ayuda="Llamadas de IA permitidas por día (redacción, preguntas y OCR). "
+             "Al llegar, el bot contesta solo con sus reglas."),
     _f("wa_asist_activo", "Avisos de asistencia", "bool", "hub_config",
        clave="wa_asist_activo", default="1", app="workersadmon",
        ayuda="Interruptor del worker wa_asistencia: entradas tarde, ausencias "

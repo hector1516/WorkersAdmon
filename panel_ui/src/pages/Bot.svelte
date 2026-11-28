@@ -311,6 +311,19 @@
 					tone={metricas.ia_error ? 'bad' : ''}
 					icono="alert"
 				/>
+				{#if metricas.ia_uso}
+					<Kpi
+						label="IA hoy"
+						value={metricas.ia_uso.llamadas}
+						hint={`de ${metricas.ia_uso.maximo} · quedan ${metricas.ia_uso.restante}`}
+						tone={metricas.ia_uso.restante === 0
+							? 'bad'
+							: metricas.ia_uso.restante < metricas.ia_uso.maximo * 0.2
+								? 'warn'
+								: 'ok'}
+						icono="activity"
+					/>
+				{/if}
 			</div>
 
 			<Card titulo="Preguntas por día" sub={`${primerDia} a ${ultimoDia}`}>

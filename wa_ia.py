@@ -609,8 +609,10 @@ def _respaldar_ia(pregunta, sistema, contexto, conn):
     """Intenta OpenRouter (gratis) cuando Gemini falló o no está configurado."""
     try:
         import wa_openrouter
-        if not wa_openrouter.disponible(conn):
+        import wa_ia_uso
+        if not wa_openrouter.disponible(conn) or not wa_ia_uso.puede(conn):
             return None
+        wa_ia_uso.registrar("openrouter", "pregunta", conn=conn)
         texto = wa_openrouter.responder(sistema, _mensaje(pregunta, contexto),
                                          conn=conn)
         return " ".join(str(texto or "").split())[:MAX_RESPUESTA] or None
@@ -689,6 +691,14 @@ def responder(texto, persona, contexto=None, conn=None, debug=False):
     if _bandera_activa(conn) != "1":
         return (None, "apagada") if debug else None
 
+    try:
+        import wa_ia_uso
+        if not wa_ia_uso.puede(conn):
+            _log("tope diario de IA alcanzado; se contestan solo las reglas")
+            return (None, "tope") if debug else None
+    except Exception as exc:
+        _log(f"sin contador de IA, se permite: {exc}")
+
     api_key, modelo = _credenciales()
     motivo = "sin_api"
     respuesta = None
@@ -700,6 +710,11 @@ def responder(texto, persona, contexto=None, conn=None, debug=False):
         sistema = _PROMPT
 
     if api_key and modelo:
+        try:
+            import wa_ia_uso
+            wa_ia_uso.registrar("gemini", "pregunta", usuario, conn=conn)
+        except Exception:
+            pass
         respuesta, motivo = _generar(pregunta, sistema, api_key, modelo, persona,
                                      contexto, conn)
 

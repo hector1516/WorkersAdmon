@@ -41,6 +41,7 @@ MAX_TOKENS = 400
 
 _sin_openrouter_hasta = 0.0
 _cache = {"ts": 0.0, "valor": None}
+_db_lista = None
 
 
 class OpenRouterError(Exception):
@@ -51,8 +52,23 @@ def _log(mensaje):
     print(f"[wa_openrouter] {mensaje}", flush=True)
 
 
+def _db_configurada():
+    """False sin credenciales (pruebas): no se intenta conectar a SQL Server."""
+    global _db_lista
+    if _db_lista is None:
+        try:
+            import config_db
+            cfg = config_db.load_db_config() or {}
+            _db_lista = bool(str(cfg.get("password") or "").strip())
+        except Exception:
+            _db_lista = False
+    return _db_lista
+
+
 def _leer_config(conn=None):
     """`(activo, api_key, modelo)` de HUB_Config, con 60 s de cache."""
+    if conn is None and not _db_configurada():
+        return (False, "", MODELO_DEFECTO)
     ahora = time.monotonic()
     if _cache["valor"] is not None and ahora - _cache["ts"] < 60:
         return _cache["valor"]

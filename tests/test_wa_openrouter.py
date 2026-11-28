@@ -120,9 +120,10 @@ class RedaccionConRespaldo(unittest.TestCase):
             TimeoutError("tarde"))
         wa_redaccion._respaldar = lambda texto, kb=None: "Texto del respaldo."
         try:
-            self.assertEqual(
-                wa_redaccion.mejorar("Hola, que necesitas?", kb_ia()),
-                "Texto del respaldo.")
+            texto = ("Tu vale de 500 pesos quedo pendiente de aprobacion "
+                     "y te aviso cuando este listo para usarlo.")
+            self.assertEqual(wa_redaccion.mejorar(texto, kb_ia()),
+                             "Texto del respaldo.")
         finally:
             wa_redaccion._llamar = original
             wa_redaccion._respaldar = original_respaldo

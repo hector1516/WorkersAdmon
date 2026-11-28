@@ -35,7 +35,8 @@ import eccsa_db  # noqa: E402
 
 CHAT = "5218123211516@c.us"
 DESCONOCIDO = "528100000000"
-TEXTO = "Tu vale 450 pesos ya quedo listo."
+TEXTO = ("Tu vale de 450 pesos ya quedo listo y lo puedes usar en "
+         "cualquier estacion OxxoGas.")
 
 
 def kb_falso(**extra):
@@ -156,7 +157,8 @@ class ConservaDatos(RedaccionBase):
         self.assertEqual(self._mejorar_con("   "), TEXTO)
 
     def test_mismo_numero_reordenado_se_acepta(self):
-        devuelto = "Ya quedo listo tu vale de 450 pesos."
+        devuelto = ("Ya quedo listo tu vale de 450 pesos y lo puedes usar "
+                    "en cualquier estacion OxxoGas.")
         self.assertEqual(self._mejorar_con(devuelto), devuelto)
 
 
@@ -240,7 +242,7 @@ class QueSePule(RedaccionBase):
         self.assertFalse(wa_redaccion.se_pule("a" * 601))
 
     def test_pule_un_mensaje_corto(self):
-        self.assertTrue(wa_redaccion.se_pule("Hola, ¿qué necesitas?"))
+        self.assertFalse(wa_redaccion.se_pule("Hola, ¿qué necesitas?"))
 
     def test_mejorar_no_toca_lo_que_no_se_pule(self):
         llamadas = []
@@ -279,13 +281,14 @@ class BotConIa(RedaccionBase):
             texto = prompt.split("Mensaje original:", 1)[1].strip()
             return texto.upper()
 
+        texto = ("Tienes un vale pendiente de comprobante y dos reportes "
+                 "sin firmar de esta semana.")
+        original = wa_redaccion._generar
         wa_redaccion._generar = mayusculas
-        kb = kb_ia()
-        r = wa_bot.responder(CHAT, DESCONOCIDO, "hola", kb=kb)
-        self.assertIsNotNone(r)
-        self.assertEqual(r, r.upper())
-        self.assertNotEqual(r, wa_bot._responder_reglas(CHAT, DESCONOCIDO,
-                                                        "hola", kb=kb))
+        try:
+            self.assertEqual(wa_redaccion.mejorar(texto, kb_ia()), texto.upper())
+        finally:
+            wa_redaccion._generar = original
 
     def test_prendida_y_proveedor_falla_responde_igual(self):
         def revienta(*a, **k):

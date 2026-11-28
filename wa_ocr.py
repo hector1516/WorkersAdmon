@@ -70,6 +70,14 @@ def extraer(datos_imagen):
     if not api_key:
         return vacio
     try:
+        import wa_ia_uso
+        if not wa_ia_uso.puede():
+            print("[wa_ocr] tope diario de IA alcanzado; el folio se pide a mano")
+            return vacio
+        wa_ia_uso.registrar("gemini", "ocr")
+    except Exception as exc:
+        print(f"[wa_ocr] sin contador de IA: {exc}")
+    try:
         import google.generativeai as genai
         import PIL.Image
 
