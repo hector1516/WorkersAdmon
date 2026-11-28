@@ -70,7 +70,7 @@ SQL_TICKETS = """
 SQL_COTIZACIONES = """
     SELECT COUNT(*), MIN(Fecha)
     FROM IndiceMateriales
-    WHERE Color = 0 AND Fecha < %s AND Elaboro LIKE %s
+    WHERE Color = 0 AND Fecha < %s AND Autor LIKE %s
 """
 
 COTIZACIONES_DIAS = 7
