@@ -726,5 +726,34 @@ class FallbackConCriterio(unittest.TestCase):
             self.assertIn(numero, r)
 
 
+class VidaPrivadaEnBot(unittest.TestCase):
+    """La vida privada ajena no se contesta ni se bromea: se desvía."""
+
+    def setUp(self):
+        personal = list(kb_falso()["personal"])
+        personal.append({"id": 6, "nombre": "Víctor Nava",
+                         "telefono": "528166666666"})
+        self.kb = kb_falso(personal=personal)
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+
+    def tearDown(self):
+        wa_bot.random.random = self._azar
+
+    def test_pregunta_por_la_vida_privada_no_cae_al_fallback_ni_al_roast(self):
+        r = wa_bot.responder(CHAT, REGISTRADO,
+                             "Porque el compañero victor es gay", kb=self.kb)
+        self.assertIn("Daniel, eso no lo sé", r)
+        self.assertIn("pregúntale a Víctor en persona", r)
+        self.assertNotIn("no entendí", r.lower())
+        self.assertNotIn("entiendo que preguntas", r.lower())
+        self.assertEqual(chistes_en(r), [])
+
+    def test_a_desconocido_ni_nombre_ni_chiste(self):
+        r = wa_bot.responder(CHAT, DESCONOCIDO,
+                             "Porque el compañero victor es gay", kb=self.kb)
+        self.assertEqual(r, "Esa información no la puedo compartir.")
+
+
 if __name__ == "__main__":
     unittest.main()

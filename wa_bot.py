@@ -49,6 +49,10 @@ Reglas de contenido:
   Cualquier registrado puede preguntar.
 - Los vales de otra persona solo los consulta quien esta en
   `wa_bot_vales_otros` (`wa_politicas`); a los demas se les canaliza.
+- La vida privada de otra persona (orientacion, religion, salud, sueldo,
+  relaciones, politica, apariencia) no se confirma, no se niega y no se
+  bromea: se desvia con humor seco (`wa_privacidad`) y a la tercera se
+  canaliza. Aplica igual a administradores y a desconocidos.
 - Si el mensaje no se entiende, se dice que tema se alcanzo a entender y, si
   hay responsable en `wa_bot_rutas`, se ofrece. Nunca se inventa el dato.
 """
@@ -65,6 +69,7 @@ import wa_consultas
 import wa_persona
 import wa_politicas
 import wa_presencia
+import wa_privacidad
 import wa_redaccion
 import wa_volt
 
@@ -1146,6 +1151,49 @@ def _volt_frase(chat_id, telefono, texto, kb, conn, permitido):
         return ""
 
 
+def _respuesta_privada(chat_id, telefono, texto, kb=None, conn=None):
+    """
+    Respuesta para una pregunta por la vida privada de otra persona, o None.
+
+    Va ANTES de las intenciones y del fallback: no se confirma, no se niega y
+    no se bromea sobre la persona. La insistencia del dia se cuenta en
+    `HUB_WaRecordatorios`; con `kb` inyectado y sin `conn` no se abre la base
+    (y entonces es la primera vez, sin contar).
+    """
+    if chat_id and str(chat_id).strip().endswith("@g.us"):
+        return None
+    if texto is None:
+        return None
+
+    norm = _normalizar(texto)
+    if not norm or not wa_privacidad.es_privado(norm):
+        return None
+
+    # Sin base no se cuenta la insistencia: se contesta como primera vez.
+    con_base = kb is None or conn is not None
+    if kb is None:
+        kb = cargar_kb()
+
+    persona = _identificar(telefono, kb)
+    if not persona:
+        # Desconocido: formal, sin nombre y sin chiste.
+        return wa_privacidad.respuesta("", norm)
+
+    veces = 0
+    if con_base:
+        try:
+            veces = wa_privacidad.registrar(persona.get("id"), conn)
+        except Exception as exc:
+            print(f"[wa_bot] no se pudo contar la insistencia: {exc}")
+
+    sujeto = _persona_mencionada(norm, kb)
+    sujeto = _nombre_pila(sujeto.get("nombre")) if sujeto else ""
+    responsables = _frase_responsables(_resolver_ruta("default", kb), kb)
+    return wa_privacidad.respuesta(
+        _nombre_pila(persona.get("nombre")), norm, max(0, veces - 1),
+        persona=sujeto, responsables=responsables)
+
+
 def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     """
     Devuelve la respuesta para un mensaje entrante, o None si no hay que
@@ -1162,6 +1210,12 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     no se agrega.
     """
     permitido_volt = kb is None or conn is not None
+
+    # Vida privada ajena: va antes que todo lo demas y sin IA ni humor propio.
+    privada = _respuesta_privada(chat_id, telefono, texto, kb, conn)
+    if privada is not None:
+        return privada
+
     respuesta = _responder_reglas(chat_id, telefono, texto, kb=kb, ahora=ahora,
                                   conn=conn)
     if respuesta is None:
