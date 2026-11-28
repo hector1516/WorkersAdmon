@@ -1135,6 +1135,109 @@ def _respuesta_correo(norm, crudo, persona, conn, permitido=True):
     return ("Estos son los correos que encontré:\n" + "\n".join(lineas))
 
 
+# Búsqueda en el repositorio de archivos (HUB_FileIndex). Las frases van
+# normalizadas: `_contiene` compara por palabra completa sobre `norm`.
+FRASES_ARCHIVO = (
+    "busca el archivo", "busca los archivos", "busca un archivo",
+    "busca archivo", "buscar el archivo", "buscar archivo",
+    "busca el documento", "busca los documentos", "busca un documento",
+    "buscar el documento", "busca el manual", "busca los manuales",
+    "buscar el manual", "busca el pdf", "busca los pdf", "buscar el pdf",
+    "en el repositorio", "en repositorio", "del repositorio",
+    "donde esta el archivo", "donde estan los archivos",
+    "donde esta el documento", "donde esta el manual",
+)
+
+# Palabras que forman la orden y no la consulta.
+PALABRAS_ORDEN_ARCHIVO = (
+    "busca", "buscar", "buscame", "busquen", "encuentra", "encuentrame",
+    "localiza", "localizame", "muestrame", "muestra", "dime", "sabes",
+    "tienes", "hay", "donde", "esta", "estan", "queda", "quedan",
+    "archivo", "archivos", "documento", "documentos", "manual", "manuales",
+    "pdf", "pdfs", "repositorio", "carpeta", "el", "la", "los", "las",
+    "un", "una", "unos", "unas", "de", "del", "al", "en", "que", "se",
+    "llama", "llamada", "llamado", "favor", "por", "me", "puedes",
+    "podrias", "ayudame", "ayuda", "comparte", "comparteme", "mandame",
+    "enviame",
+)
+
+REPOSITORIO_URL = "https://field.ecc-sa.com.mx/repositorio?buscar="
+MAX_ARCHIVOS = 5
+LARGO_NOMBRE_ARCHIVO = 55
+LARGO_CARPETA_ARCHIVO = 45
+
+
+def _consulta_archivo(norm):
+    """La consulta es lo que queda al quitar las palabras de la orden."""
+    consulta = norm
+    for frase in FRASES_ARCHIVO:
+        consulta = consulta.replace(frase, " ")
+    for palabra in PALABRAS_ORDEN_ARCHIVO:
+        consulta = re.sub(r"\b" + re.escape(palabra) + r"\b", " ", consulta)
+    return " ".join(consulta.split())
+
+
+def _recorte(texto, largo):
+    """Texto en una linea, recortado con puntos suspensivos."""
+    txt = " ".join(str(texto or "").split())
+    return txt if len(txt) <= largo else txt[:largo - 1].rstrip() + "…"
+
+
+def _lista_archivos(filas, consulta):
+    """
+    Lista numerada con hasta `MAX_ARCHIVOS` resultados, el enlace a Field y,
+    si no cabe todo, «y N más». Nunca pasa de `MAX_RESPUESTA`.
+    """
+    cabecera = "Encontré esto en el repositorio:"
+    enlace = "Ver en Field: " + REPOSITORIO_URL + quote(
+        _recorte(consulta, 40), safe="")
+    lineas = []
+    for i, f in enumerate(filas[:MAX_ARCHIVOS], 1):
+        partes = [_recorte(f.get("nombre"), LARGO_NOMBRE_ARCHIVO),
+                  _recorte(str(f.get("carpeta") or "").lstrip("/"),
+                           LARGO_CARPETA_ARCHIVO),
+                  str(f.get("fecha") or "")]
+        lineas.append(f"{i}. " + " · ".join(p for p in partes if p))
+
+    while True:
+        restantes = len(filas) - len(lineas)
+        cuerpo = list(lineas)
+        if restantes > 0:
+            cuerpo.append(f"y {restantes} más")
+        texto = "\n".join([cabecera] + cuerpo + [enlace])
+        if len(texto) <= MAX_RESPUESTA or not lineas:
+            return texto
+        lineas.pop()
+
+
+def _respuesta_archivos(norm, persona, conn, permitido=True):
+    """
+    Búsqueda de archivos del repositorio, solo para personal registrado.
+
+    Devuelve None si el mensaje no pide buscar un archivo. Si pide, contesta
+    con los resultados o con la razón por la que no hay.
+    """
+    if not persona or not permitido:
+        return None
+    if not _contiene(norm, FRASES_ARCHIVO):
+        return None
+    consulta = _consulta_archivo(norm)
+    if len(consulta) < 3:
+        return ("Dime qué archivo buscar: por ejemplo «busca el manual del "
+                "PLC» o «dónde está el archivo de Siemens».")
+    try:
+        import wa_archivos
+        filas = wa_archivos.buscar(persona.get("id"), consulta,
+                                   limite=MAX_ARCHIVOS, conn=conn)
+    except Exception as exc:
+        print(f"[wa_bot] sin búsqueda en el repositorio: {exc}")
+        return ("No pude consultar el repositorio en este momento; "
+                "intenta más tarde.")
+    if not filas:
+        return f"No encontré archivos de «{consulta}» en el repositorio."
+    return _lista_archivos(filas, consulta)
+
+
 def _registrar_sin_respuesta(persona, chat_id, crudo, conn):
     """Apunta la pregunta que quedó sin respuesta (fase 4) y su métrica."""
     if not persona or persona.get("id") is None:
@@ -1449,6 +1552,14 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         # para que «mis vales pendientes» siga contestando solo los vales.
         if _es_resumen_pendientes(norm):
             return wa_pendientes.resumen(persona.get("id"), conn=conn)
+
+        # Búsqueda en el repositorio de archivos (HUB_FileIndex). Va antes de
+        # la IA y del fallback: si el mensaje pide un archivo, la respuesta es
+        # la lista, no una redacción libre.
+        archivos = _respuesta_archivos(
+            norm, persona, conn, permitido=kb is None or conn is not None)
+        if archivos:
+            return archivos
 
     # Búsqueda de correo en Mailbox, solo cuentas del usuario.
     if persona:

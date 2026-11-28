@@ -22,7 +22,7 @@ La base se dobla en memoria: no se toca SQL Server.
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -88,9 +88,11 @@ class BotWa(unittest.TestCase):
     def tearDown(self):
         wa_bot.random.random = self._azar
 
-    def responder(self, texto, telefono=DESCONOCIDO, ahora=None, kb=None):
+    def responder(self, texto, telefono=DESCONOCIDO, ahora=None, kb=None,
+                  conn=None):
         return wa_bot.responder(CHAT, telefono, texto,
-                                kb=self.kb if kb is None else kb, ahora=ahora)
+                                kb=self.kb if kb is None else kb, ahora=ahora,
+                                conn=conn)
 
     # ── desconocido ──────────────────────────────────────────────────────────
     def test_desconocido_saluda_formal_sin_chiste(self):
@@ -268,6 +270,158 @@ class BotWa(unittest.TestCase):
         self.assertIn("09:00", kb["horario_texto"])
         self.assertIn("empresa_telefono", kb)
         self.assertEqual(kb["sarcasmo"], "1")
+
+
+# ─── Búsqueda de archivos del repositorio ────────────────────────────────────
+#
+# Doble de `HUB_FileIndex`: el bot contesta con la lista, no con una redacción
+# libre, y solo a personal registrado.
+
+class BaseRepositorio:
+    def __init__(self):
+        self.archivos = []
+        self.sqls = []
+        self._siguiente = 500
+
+    def archivo(self, nombre, ruta_padre="/Aplicaciones/Siemens", dias=1):
+        self._siguiente += 1
+        self.archivos.append({
+            "Id": self._siguiente,
+            "Nombre": nombre,
+            "RutaCompleta": f"{ruta_padre}/{nombre}".replace("//", "/"),
+            "RutaPadre": ruta_padre,
+            "Extension": ".pdf",
+            "FechaModificado": datetime(2026, 11, 12) - timedelta(days=dias - 1),
+            "EsCarpeta": 0,
+            "Tamanio": 2048,
+        })
+        return self._siguiente
+
+
+def _coincide_archivo(texto, patron):
+    limpio = (patron[1:-1].replace("[[]", "[").replace("[%]", "%")
+              .replace("[_]", "_"))
+    return limpio.casefold() in str(texto or "").casefold()
+
+
+class CursorRepositorio:
+    def __init__(self, base):
+        self.base = base
+        self.todas = []
+        self.una = None
+
+    def execute(self, sql, params=()):
+        base = self.base
+        q = " ".join(str(sql).split()).upper()
+        base.sqls.append((q, tuple(params)))
+        self.todas, self.una = [], None
+        if "FROM HUB_FILEINDEX" in q:
+            limite, patron_nombre, patron_ruta = params
+            filas = [
+                a for a in base.archivos
+                if not a["EsCarpeta"]
+                and (_coincide_archivo(a["Nombre"], patron_nombre)
+                     or _coincide_archivo(a["RutaCompleta"], patron_ruta))
+            ]
+            filas.sort(key=lambda a: a["FechaModificado"], reverse=True)
+            self.todas = [
+                (a["Nombre"], a["RutaPadre"], a["FechaModificado"],
+                 a["Extension"], a["Tamanio"])
+                for a in filas[:int(limite)]
+            ]
+
+    def fetchall(self):
+        return self.todas
+
+    def fetchone(self):
+        return self.una
+
+    def close(self):
+        pass
+
+
+class ConexionRepositorio:
+    def __init__(self, base):
+        self.base = base
+
+    def cursor(self):
+        return CursorRepositorio(self.base)
+
+    def commit(self):
+        pass
+
+
+class BotWaArchivos(unittest.TestCase):
+    def setUp(self):
+        self.kb = kb_falso()
+        self.base = BaseRepositorio()
+        self.conn = ConexionRepositorio(self.base)
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+
+    def tearDown(self):
+        wa_bot.random.random = self._azar
+
+    def responder(self, texto, telefono=REGISTRADO):
+        return wa_bot.responder(CHAT, telefono, texto, kb=self.kb,
+                                conn=self.conn)
+
+    def test_01_busca_el_manual_y_liga_a_field(self):
+        self.base.archivo("Manual PLC Siemens.pdf",
+                          ruta_padre="/Aplicaciones/Siemens")
+        r = self.responder("busca el manual del PLC")
+        self.assertIn("Encontré esto en el repositorio:", r)
+        self.assertIn("Manual PLC Siemens.pdf", r)
+        self.assertIn("Aplicaciones/Siemens", r)
+        self.assertIn("12 nov", r)
+        self.assertIn(wa_bot.REPOSITORIO_URL + "plc", r)
+        self.assertLessEqual(len(r), wa_bot.MAX_RESPUESTA)
+
+    def test_02_busca_el_archivo_en_el_repositorio(self):
+        self.base.archivo("Cotizacion Fersinsa.xlsx",
+                          ruta_padre="/Shared/Ventas")
+        r = self.responder("dónde está el archivo de Fersinsa")
+        self.assertIn("Cotizacion Fersinsa.xlsx", r)
+        self.assertIn(wa_bot.REPOSITORIO_URL + "fersinsa", r)
+
+    def test_03_sin_resultados_mensaje_claro(self):
+        self.base.archivo("Manual PLC Siemens.pdf")
+        r = self.responder("busca el documento de Hidraulica")
+        self.assertIn("No encontré archivos de «hidraulica» en el repositorio.",
+                      r)
+
+    def _busquedas(self):
+        return [s for s, _ in self.base.sqls if "HUB_FILEINDEX" in s]
+
+    def test_04_query_corta_pide_la_consulta(self):
+        r = self.responder("busca el pdf")
+        self.assertIn("Dime qué archivo buscar", r)
+        self.assertEqual(self._busquedas(), [])
+
+    def test_05_desconocido_no_ve_el_repositorio(self):
+        self.base.archivo("Manual PLC Siemens.pdf")
+        r = wa_bot.responder(CHAT, DESCONOCIDO, "busca el manual del PLC",
+                             kb=self.kb, conn=self.conn)
+        self.assertNotIn("Manual PLC Siemens.pdf", r)
+        self.assertEqual(self._busquedas(), [])
+
+    def test_06_lista_se_recorta_a_ochocientos(self):
+        for i in range(1, 6):
+            self.base.archivo(f"Manual PLC Siemens capitulo {i} de "
+                              f"mantenimiento industrial extenso.pdf",
+                              ruta_padre="/Aplicaciones/Siemens/Manuales")
+        r = self.responder("busca el manual del PLC")
+        self.assertLessEqual(len(r), wa_bot.MAX_RESPUESTA)
+        self.assertIn(wa_bot.REPOSITORIO_URL, r)
+
+    def test_07_lista_larga_recorta_con_y_n_mas(self):
+        filas = [{"nombre": "Manual de mantenimiento industrial " + "x" * 60,
+                  "carpeta": "/Aplicaciones/Siemens/Manuales/" + "y" * 40,
+                  "fecha": "12 nov"} for _ in range(5)]
+        texto = wa_bot._lista_archivos(filas, "ñ" * 40)
+        self.assertLessEqual(len(texto), wa_bot.MAX_RESPUESTA)
+        self.assertRegex(texto, r"y \d+ más")
+        self.assertIn(wa_bot.REPOSITORIO_URL, texto)
 
 
 # ─── Kilometraje y sarcasmo ──────────────────────────────────────────────────
