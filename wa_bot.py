@@ -1053,6 +1053,87 @@ def _cabe(texto, frase):
     return bool(frase) and len(texto) + len(frase) + 2 <= MAX_RESPUESTA
 
 
+def _respuesta_correo(norm, crudo, persona, conn, permitido=True):
+    """
+    Búsqueda de correos en Mailbox, solo en las cuentas del usuario.
+
+    Devuelve None si el mensaje no pide buscar correo. Si pide, contesta con
+    los resultados o con la razón por la que no hay.
+    """
+    if not persona or not permitido:
+        return None
+    claves = ("correo", "correos", "mail", "bandeja", "mensaje de")
+    if not any(_contiene(norm, (k,)) for k in claves):
+        return None
+    # La consulta es lo que queda al quitar las palabras de la orden.
+    consulta = norm
+    for palabra in ("busca", "buscar", "busquen", "muestrame", "muestra",
+                    "correos", "correo", "mail", "bandeja", "de", "del",
+                    "sobre", "que", "me", "mando", "enviaron", "tengo",
+                    "hay", "algun", "algún"):
+        consulta = re.sub(r"\b" + re.escape(palabra) + r"\b", " ", consulta)
+    consulta = " ".join(consulta.split())
+    if len(consulta) < 3:
+        return ("Dime qué buscar: por ejemplo «correos de Fersinsa» o "
+                "«correos de facturas de octubre».")
+    try:
+        import wa_correo
+        filas = wa_correo.buscar(persona.get("id"), consulta, limite=5,
+                                 conn=conn)
+    except Exception as exc:
+        print(f"[wa_bot] sin búsqueda de correo: {exc}")
+        return "No pude consultar el correo en este momento; intenta más tarde."
+    if not filas:
+        return (f"No encontré correos de «{consulta}» en las cuentas a las que "
+                "tienes acceso.")
+    lineas = []
+    for i, f in enumerate(filas, 1):
+        fecha = str(f.get("fecha") or "")[:10]
+        lineas.append(f"{i}. {fecha} · {f.get('de', '')} · {f.get('asunto', '')}"
+                      f"\n   {(f.get('fragmento') or '')[:140]}")
+    return ("Estos son los correos que encontré:\n" + "\n".join(lineas))
+
+
+def _registrar_sin_respuesta(persona, chat_id, crudo, conn):
+    """Apunta la pregunta que quedó sin respuesta (fase 4) y su métrica."""
+    if not persona or persona.get("id") is None:
+        return
+    try:
+        import wa_ia
+        wa_ia.registrar_pregunta(crudo, persona.get("id"), "",
+                                 resuelta=False, conn=conn, chat_id=chat_id)
+    except Exception as exc:
+        print(f"[wa_bot] no se registró la pregunta: {exc}")
+    try:
+        import wa_metricas
+        wa_metricas.registrar(conn=conn, id_usuario=persona.get("id"),
+                              modo="reglas", pregunta=True, respondida=False,
+                              escalada=True, ia_ok=False,
+                              detalle="sin intencion")
+    except Exception as exc:
+        print(f"[wa_bot] no se registró la métrica: {exc}")
+
+
+def _respuesta_ia(crudo, persona, chat_id, conn, permitido=True):
+    """Fase 2: IA con herramientas. None si no hay respuesta segura."""
+    if not persona or not permitido:
+        return None
+    try:
+        import wa_ia
+        if not wa_ia.disponible(conn=conn):
+            return None
+        contexto = ""
+        try:
+            import wa_memoria
+            contexto = wa_memoria.resumen(chat_id, conn=conn)
+        except Exception:
+            contexto = ""
+        return wa_ia.responder(crudo, persona, contexto=contexto, conn=conn)
+    except Exception as exc:
+        print(f"[wa_bot] sin IA de respaldo: {exc}")
+        return None
+
+
 def _respuesta_sin_intencion(nombre, norm, kb):
     """
     Mensaje que no se entiende.
@@ -1323,6 +1404,13 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
             return _con_humor(consulta, persona, norm, _tema(norm),
                               obtener=obtener)
 
+    # Búsqueda de correo en Mailbox, solo cuentas del usuario.
+    if persona:
+        correo = _respuesta_correo(norm, crudo, persona, conn,
+                                    permitido=kb is None or conn is not None)
+        if correo:
+            return correo
+
     tema = _tema(norm)
 
     # Nunca: precios, cotizaciones, datos de otros clientes, info interna.
@@ -1353,10 +1441,21 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     elif _contiene(norm, INTENCIONES["saludo"]):
         return _saludo_desconocido()      # desconocido: formal y sin chiste
     elif tema:
+        ia = _respuesta_ia(crudo, persona, chat_id, conn,
+                           permitido=kb is None or conn is not None)
+        if ia:
+            return ia
         cuerpo = _respuesta_canalizar(kb, tema)
     else:
-        # No se entendio: se dice, se reconoce el tema si se alcanzo y se
-        # ofrece responsable o menu. Nunca se inventa un dato.
+        # No se entendio: primero la IA con herramientas; si no hay respuesta
+        # segura, se dice, se reconoce el tema si se alcanzo y se ofrece
+        # responsable o menu. Nunca se inventa un dato.
+        ia = _respuesta_ia(crudo, persona, chat_id, conn,
+                           permitido=kb is None or conn is not None)
+        if ia:
+            return ia
+        _registrar_sin_respuesta(persona, chat_id, crudo, conn) if (
+            kb is None or conn is not None) else None
         return _respuesta_sin_intencion(nombre, norm, kb)
 
     return _con_humor(cuerpo, persona, norm, tema, obtener=obtener)
