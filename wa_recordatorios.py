@@ -446,6 +446,33 @@ def _registrar(conn, candidato, ahora, ok, detalle):
 
 # ── Candidatos ───────────────────────────────────────────────────────────────
 
+def desde_lunes(ahora=None):
+    """Lunes a las 00:00 de la semana en curso (hora de México)."""
+    ahora = ahora or now_mx()
+    lunes = ahora - timedelta(days=ahora.weekday())
+    return lunes.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def lectura_semana(conn, auto_id, ahora=None):
+    """
+    `(hay_lectura, ultima_fecha)` del auto en la semana en curso.
+
+    La regla de los kilómetros es **semanal** y vive aquí: si hay al menos una
+    lectura desde el lunes a las 00:00, no falta nada. `ultima_fecha` es la
+    última lectura registrada (de cualquier fecha), para el texto del aviso.
+    La usan los recordatorios y el resumen de pendientes del bot.
+    """
+    desde = desde_lunes(ahora)
+    lectura = _una(conn, SQL_KM_AUTO, (desde, auto_id))
+    if not lectura:
+        return False, None
+    try:
+        recientes = int(lectura[2] or 0)
+    except (TypeError, ValueError, IndexError):
+        recientes = 0
+    return bool(recientes), lectura[1]
+
+
 def _candidatos_km(conn, cfg, ahora):
     """
     Autos asignados sin lectura **esta semana**, con el texto ya armado.
@@ -454,8 +481,6 @@ def _candidatos_km(conn, cfg, ahora):
     lunes a las 00:00, no se pide nada. Si no, se recuerda una vez al día hasta
     que la persona la mande.
     """
-    lunes = ahora - timedelta(days=ahora.weekday())
-    desde = lunes.replace(hour=0, minute=0, second=0, microsecond=0)
     salida = []
     for fila in _filas(conn, SQL_UNIVERSO_KM, ()):
         try:
@@ -464,17 +489,13 @@ def _candidatos_km(conn, cfg, ahora):
         except (TypeError, ValueError):
             continue
 
-        lectura = _una(conn, SQL_KM_AUTO, (desde, auto_id))
-        if lectura:
-            try:
-                recientes = int(lectura[2] or 0)
-            except (TypeError, ValueError):
-                recientes = 0
-            if recientes:
-                continue        # ya hay lectura de esta semana: nada que pedir
+        hay_lectura, ultima = lectura_semana(conn, auto_id, ahora)
+        if hay_lectura:
+            continue            # ya hay lectura de esta semana: nada que pedir
+        if ultima is not None:
             texto = (f"Hola {str(nombre or '').strip()}, no veo kilómetros de "
                      f"{str(marca or '').strip()} ({str(placas or '').strip()}) "
-                     f"esta semana; la última lectura fue el {_fecha(lectura[1])}. "
+                     f"esta semana; la última lectura fue el {_fecha(ultima)}. "
                      "¿Me pasas el odómetro?")
         else:
             texto = (f"Hola {str(nombre or '').strip()}, no tienes lecturas "

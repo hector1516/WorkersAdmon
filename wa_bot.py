@@ -66,6 +66,7 @@ from urllib.parse import quote
 
 from tz_mx import now_mx
 import wa_consultas
+import wa_pendientes
 import wa_persona
 import wa_politicas
 import wa_presencia
@@ -210,6 +211,11 @@ INTENCIONES = {
                "buenas noches", "buenas", "que tal", "quien eres",
                "quien habla", "informes", "ayuda"),
 }
+
+# Frases de RESUMEN de pendientes. Piden el bloque completo, no un tema suelto:
+# «mis vales pendientes» NO cae aqui, lo contesta `wa_consultas` primero.
+RESUMEN_PENDIENTES = ("que me falta", "que tengo pendiente", "pendientes de hoy",
+                      "resumen de hoy", "que debo", "mis pendientes")
 
 # Presencia por red: se cita SIEMPRE la fuente y la hora, y se aclara una vez
 # la limitacion (es el WiFi, no un checador).
@@ -583,6 +589,11 @@ def _tema(norm):
 
 def _es_urgente(norm):
     return _contiene(norm, URGENTES)
+
+
+def _es_resumen_pendientes(norm):
+    """True si pide el resumen completo de lo que le falta hoy."""
+    return _contiene(norm, RESUMEN_PENDIENTES)
 
 
 def _es_prohibido(norm):
@@ -1047,8 +1058,9 @@ def _saludo_desconocido():
 
 def _saludo_registrado(nombre):
     return (f"¡Hola, {nombre}! Soy Volt, el asistente de ECCSA. Puedo ayudarte "
-            f"con {CAPACIDADES}. Cuando esté disponible, también podrás "
-            "consultar aquí tus tickets, vales y reportes.")
+            f"con {CAPACIDADES}, y decirte qué te falta hoy. Cuando esté "
+            "disponible, también podrás consultar aquí tus tickets, vales y "
+            "reportes.")
 
 
 # ─── Entrada ─────────────────────────────────────────────────────────────────
@@ -1432,6 +1444,11 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         if consulta:
             return _con_humor(consulta, persona, norm, _tema(norm),
                               obtener=obtener)
+
+        # Resumen de lo que le falta hoy. Va despues de las consultas internas
+        # para que «mis vales pendientes» siga contestando solo los vales.
+        if _es_resumen_pendientes(norm):
+            return wa_pendientes.resumen(persona.get("id"), conn=conn)
 
     # Búsqueda de correo en Mailbox, solo cuentas del usuario.
     if persona:

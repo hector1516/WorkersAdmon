@@ -30,6 +30,7 @@ sys.path.insert(0, REPO)
 
 import wa_bot  # noqa: E402
 import wa_consultas  # noqa: E402
+import wa_pendientes  # noqa: E402
 import wa_persona  # noqa: E402
 import wa_politicas  # noqa: E402
 import wa_presencia  # noqa: E402
@@ -753,6 +754,44 @@ class VidaPrivadaEnBot(unittest.TestCase):
         r = wa_bot.responder(CHAT, DESCONOCIDO,
                              "Porque el compañero victor es gay", kb=self.kb)
         self.assertEqual(r, "Esa información no la puedo compartir.")
+
+
+class ResumenPendientesEnBot(unittest.TestCase):
+    """«¿Qué me falta hoy?» contesta el resumen, no el fallback."""
+
+    def setUp(self):
+        self.kb = kb_falso()
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+        self._resumen = wa_pendientes.resumen
+        self.llamadas = []
+
+        def falso(usuario_id, conn=None):
+            self.llamadas.append(usuario_id)
+            return "Pendientes de hoy:\n- 1 vale sin comprobante"
+
+        wa_pendientes.resumen = falso
+
+    def tearDown(self):
+        wa_pendientes.resumen = self._resumen
+        wa_bot.random.random = self._azar
+
+    def test_que_me_falta_hoy_devuelve_el_resumen(self):
+        r = wa_bot.responder(CHAT, REGISTRADO, "¿qué me falta hoy?",
+                             kb=self.kb)
+        self.assertIn("Pendientes de hoy", r)
+        self.assertEqual(self.llamadas, [1])
+        self.assertNotIn("No entendí", r)
+
+    def test_resumen_de_hoy_tambien(self):
+        r = wa_bot.responder(CHAT, REGISTRADO, "dame el resumen de hoy",
+                             kb=self.kb)
+        self.assertIn("Pendientes de hoy", r)
+
+    def test_desconocido_no_recibe_resumen(self):
+        wa_bot.responder(CHAT, DESCONOCIDO, "¿qué me falta hoy?",
+                         kb=self.kb)
+        self.assertEqual(self.llamadas, [])
 
 
 if __name__ == "__main__":
