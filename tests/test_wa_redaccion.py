@@ -69,9 +69,12 @@ class RedaccionBase(unittest.TestCase):
         wa_bot.random.random = lambda: 0.0
         wa_redaccion._cache_reset()
         self._timeout = wa_redaccion.TIMEOUT_S
+        self._sin_ia = wa_redaccion._sin_ia_hasta
+        wa_redaccion._sin_ia_hasta = 0.0
 
     def tearDown(self):
         wa_redaccion.TIMEOUT_S = self._timeout
+        wa_redaccion._sin_ia_hasta = self._sin_ia
         wa_bot.random.random = self._azar
         wa_redaccion._cache_reset()
 
@@ -183,6 +186,22 @@ class Fallas(RedaccionBase):
             inicio = time.monotonic()
             self.assertEqual(wa_redaccion.mejorar(TEXTO, kb_ia()), TEXTO)
             self.assertLess(time.monotonic() - inicio, 0.25)
+        finally:
+            wa_redaccion._generar = original
+
+    def test_tras_un_fallo_no_se_reintenta_en_cada_mensaje(self):
+        original = wa_redaccion._generar
+        llamadas = []
+
+        def revienta(*a, **k):
+            llamadas.append(1)
+            raise RuntimeError("sin cuota")
+
+        wa_redaccion._generar = revienta
+        try:
+            self.assertEqual(wa_redaccion.mejorar(TEXTO, kb_ia()), TEXTO)
+            self.assertEqual(wa_redaccion.mejorar(TEXTO, kb_ia()), TEXTO)
+            self.assertEqual(len(llamadas), 1)
         finally:
             wa_redaccion._generar = original
 

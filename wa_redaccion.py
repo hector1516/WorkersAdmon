@@ -35,13 +35,18 @@ import time
 CLAVE_ACTIVA = "wa_bot_ia"         # HUB_Config: "1" prende la redaccion
 PROVEEDOR = "google_gemini"
 TEMPERATURA = 0.3
-TIMEOUT_S = 15
+TIMEOUT_S = 8
 
 # La IA solo pule textos cortos; lo largo se manda tal cual.
 MAX_TEXTO = 600
 
 # Crecimiento maximo tolerado sobre el original.
 MAX_CRECIMIENTO = 0.20
+
+# Si el proveedor tarda o falla, no se vuelve a intentar por este rato: cada
+# intento cuesta hasta `TIMEOUT_S` de espera antes de mandar el texto original.
+SIN_IA_SEG = 600
+_sin_ia_hasta = 0.0
 
 # Una lista de mas de estos renglones con guion ya es un desglose (vales,
 # reportes, telefonos del equipo): ahi la IA solo puede romper el formato.
@@ -268,6 +273,17 @@ def _llamar(prompt, api_key, modelo):
 
 # ─── API ─────────────────────────────────────────────────────────────────────
 
+def _ia_en_pausa():
+    """True si el ultimo fallo dejo la IA en pausa (evita 15 s por mensaje)."""
+    return time.monotonic() < _sin_ia_hasta
+
+
+def _pausar_ia(motivo):
+    global _sin_ia_hasta
+    _sin_ia_hasta = time.monotonic() + SIN_IA_SEG
+    print(f"[wa_redaccion] IA en pausa {SIN_IA_SEG} s: {motivo}")
+
+
 def mejorar(texto, kb=None):
     """
     Reescribe el texto para que suene natural, sin cambiar ningun dato.
@@ -279,6 +295,8 @@ def mejorar(texto, kb=None):
             return texto
         if not ia_activa(kb):
             return texto
+        if _ia_en_pausa():
+            return texto
 
         cfg = _config_ia(kb) or {}
         provider = str(cfg.get("provider") or PROVEEDOR).strip().lower()
@@ -287,7 +305,13 @@ def mejorar(texto, kb=None):
         if provider != PROVEEDOR or not api_key or not modelo:
             return texto
 
-        nuevo = _llamar(_prompt(original), api_key, modelo)
+        try:
+            nuevo = _llamar(_prompt(original), api_key, modelo)
+        except Exception as exc:
+            # Tiempo agotado o proveedor caido: se manda el original y no se
+            # vuelve a pagar la espera en cada mensaje durante 10 minutos.
+            _pausar_ia(exc)
+            return texto
         if not _valida(original, nuevo):
             return texto
         return nuevo.strip()
