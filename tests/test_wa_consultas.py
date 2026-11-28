@@ -78,7 +78,7 @@ class CursorFalso:
             filas = [r for r in base.reportes if r[4] == yo and not r[5]]
             filas.sort(key=lambda r: (r[1], r[0]), reverse=True)
             limite = 1 if "TOP 1" in q else 5
-            self.todas = [(r[0], r[1], r[2], r[3]) for r in filas[:limite]]
+            self.todas = [(r[0], r[0], r[1], r[2], r[3]) for r in filas[:limite]]
 
         elif "FROM HUB_OXXOGASTICKETS" in q:
             yo = params[0]
@@ -228,6 +228,7 @@ class ConsultasWa(unittest.TestCase):
         self.assertIn("Beta", r)
         self.assertIn("Firmado", r)
         self.assertNotIn("Eliminado SA", r)
+        self.assertIn("https://field.ecc-sa.com.mx/reportes/1002", r)
 
     def test_mis_reportes_lista(self):
         self._reportes()
@@ -253,6 +254,7 @@ class ConsultasWa(unittest.TestCase):
         self.assertIn("Carga 40 L", r)
         self.assertNotIn("T-6", r)
         self.assertNotIn("T-X", r)
+        self.assertIn("https://field.ecc-sa.com.mx/tickets", r)
 
     # ── kilómetros ───────────────────────────────────────────────────────────
     def test_km_del_mes_suma(self):

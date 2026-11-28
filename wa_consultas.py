@@ -43,6 +43,8 @@ MENSAJE_COTIZACIONES_CERRADAS = ("Las cotizaciones solo las consulta el equipo "
                                  "autorizado; te canalizo con Priscila.")
 MENSAJE_SIN_COTIZACIONES = "No hay cotizaciones de materiales registradas."
 
+FIELD_URL = "https://field.ecc-sa.com.mx"
+
 MESES = ("ene", "feb", "mar", "abr", "may", "jun",
          "jul", "ago", "sep", "oct", "nov", "dic")
 
@@ -71,7 +73,7 @@ SQL_VALES = """
 """
 
 SQL_REPORTES = """
-    SELECT TOP {n} r.Folio, r.Fecha, r.Cliente, r.Estatus
+    SELECT TOP {n} r.IdReporte, r.Folio, r.Fecha, r.Cliente, r.Estatus
     FROM ReportesServicio r
     JOIN ReportesServicioTecnicos t ON t.IdReporte = r.IdReporte
     WHERE t.IdUsuario = %s AND ISNULL(r.Eliminado, 0) = 0
@@ -281,7 +283,8 @@ def _respuesta_vales(conn, usuario_id, nombre=None):
     else:
         encabezado = f"{sujeto}{posesivo} {total} vales pendientes de comprobante."
     encabezado = encabezado[0].upper() + encabezado[1:]
-    return encabezado + " Los más recientes:\n" + "\n".join(lineas)
+    return (encabezado + " Los más recientes:\n" + "\n".join(lineas)
+            + f"\nVer en Field: {FIELD_URL}/vales")
 
 
 def vales_de(conn, usuario_id, nombre=""):
@@ -311,18 +314,20 @@ def _respuesta_reportes(conn, usuario_id, texto):
 
     if es_ultimo:
         fila = filas[0]
-        folio = str(fila[0] or "").strip() or "(sin folio)"
-        return (f"Tu último reporte: {folio} · {_fecha(fila[1])} · "
-                f"{str(fila[2] or '').strip() or 'sin cliente'} · "
-                f"{str(fila[3] or '').strip() or 'sin estatus'}.")
+        folio = str(fila[1] or "").strip() or "(sin folio)"
+        return (f"Tu último reporte: {folio} · {_fecha(fila[2])} · "
+                f"{str(fila[3] or '').strip() or 'sin cliente'} · "
+                f"{str(fila[4] or '').strip() or 'sin estatus'}.\n"
+                f"Ábrelo en Field: {FIELD_URL}/reportes/{int(fila[0])}")
 
     lineas = []
     for fila in filas:
-        folio = str(fila[0] or "").strip() or "(sin folio)"
-        lineas.append(f"- {folio} · {_fecha(fila[1])} · "
-                      f"{str(fila[2] or '').strip() or 'sin cliente'} · "
-                      f"{str(fila[3] or '').strip() or 'sin estatus'}")
-    return f"Tus últimos {len(filas)} reportes:\n" + "\n".join(lineas)
+        folio = str(fila[1] or "").strip() or "(sin folio)"
+        lineas.append(f"- {folio} · {_fecha(fila[2])} · "
+                      f"{str(fila[3] or '').strip() or 'sin cliente'} · "
+                      f"{str(fila[4] or '').strip() or 'sin estatus'}")
+    return (f"Tus últimos {len(filas)} reportes:\n" + "\n".join(lineas)
+            + f"\nVer en Field: {FIELD_URL}/reportes")
 
 
 # ─── Tickets ─────────────────────────────────────────────────────────────────
@@ -342,7 +347,8 @@ def _respuesta_tickets(conn, usuario_id):
         if detalle:
             linea += f" · {detalle}"
         lineas.append(linea)
-    return f"Tus últimos {len(filas)} tickets de OxxoGas:\n" + "\n".join(lineas)
+    return (f"Tus últimos {len(filas)} tickets de OxxoGas:\n"
+            + "\n".join(lineas) + f"\nVer en Field: {FIELD_URL}/tickets")
 
 
 # ─── Kilómetros ──────────────────────────────────────────────────────────────
@@ -394,7 +400,7 @@ def _respuesta_km(conn, usuario_id):
     if ultimo_km is not None:
         texto += (f" Último odómetro: {ultimo_km:,.0f} km "
                   f"el {_fecha(ultima_fecha)}.")
-    return texto
+    return texto + f"\nVer en Field: {FIELD_URL}/kilometros"
 
 
 # ─── Cotizaciones ────────────────────────────────────────────────────────────
