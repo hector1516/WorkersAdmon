@@ -1445,10 +1445,20 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
                                   conn=conn)
     if respuesta is None:
         return None
+    # Si la respuesta ya la escribió la IA, no se vuelve a llamar a otro modelo
+    # para "pulirla": era el doble de llamadas y de latencia.
     try:
-        texto_final = wa_redaccion.mejorar(respuesta, kb)
+        import wa_ia
+        ya_redactada = wa_ia.consumir_bandera()
     except Exception:
+        ya_redactada = False
+    if ya_redactada:
         texto_final = respuesta
+    else:
+        try:
+            texto_final = wa_redaccion.mejorar(respuesta, kb)
+        except Exception:
+            texto_final = respuesta
 
     frase = _volt_frase(chat_id, telefono, texto, kb, conn, permitido_volt)
     if _cabe(texto_final, frase):

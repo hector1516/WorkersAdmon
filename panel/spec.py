@@ -548,6 +548,18 @@ BOT_SPEC = [
        clave="wa_bot_ia", default="0", app="workersadmon",
        ayuda="Con Sí el texto se pule con la IA de Notificaciones → IA. Si la "
              "IA falla o cambia cifras, ligas o emojis, se manda el original."),
+    _f("openrouter_activo", "Respaldo en OpenRouter", "bool", "hub_config",
+       clave="openrouter_activo", default="1", app="workersadmon",
+       ayuda="Si Gemini falla o no tiene clave, el bot intenta OpenRouter."),
+    _f("openrouter_model", "Modelo de OpenRouter", "text", "hub_config",
+       clave="openrouter_model", default="openrouter/free",
+       app="workersadmon",
+       ayuda="Usa openrouter/free para que cada solicitud caiga en un modelo "
+             "gratuito. openrouter/auto puede elegir modelos pagados."),
+    _f("openrouter_api_key", "Clave de OpenRouter", "secret", "hub_config",
+       clave="openrouter_api_key", default="", app="workersadmon",
+       ayuda="Clave sk-or-... de OpenRouter. Nunca se muestra; vacío = no "
+             "cambiar."),
     _f("wa_asist_activo", "Avisos de asistencia", "bool", "hub_config",
        clave="wa_asist_activo", default="1", app="workersadmon",
        ayuda="Interruptor del worker wa_asistencia: entradas tarde, ausencias "

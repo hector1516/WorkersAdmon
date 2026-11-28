@@ -70,6 +70,21 @@ import wa_herramientas
 CLAVE_ACTIVA = "wa_bot_ia"
 PROVEEDOR = "google_gemini"
 
+# Marca por hilo: la respuesta vino de la IA y no hay que volver a pulirla con
+# otro proveedor. `wa_bot` la consume justo antes de `wa_redaccion.mejorar`.
+_LOCAL = threading.local()
+
+
+def _marcar_ia():
+    _LOCAL.pendiente = True
+
+
+def consumir_bandera():
+    """True una sola vez si la última respuesta la escribió la IA."""
+    usado = bool(getattr(_LOCAL, "pendiente", False))
+    _LOCAL.pendiente = False
+    return usado
+
 TIMEOUT_S = 30              # tope del primer intento: el arranque en frio tarda
 REINTENTO_S = 12            # segundo intento corto si el primero se paso
 TEMPERATURA = 0.2
@@ -590,6 +605,20 @@ def _transitorio(exc):
                                             "connection", " 503", " 504"))
 
 
+def _respaldar_ia(pregunta, sistema, contexto, conn):
+    """Intenta OpenRouter (gratis) cuando Gemini falló o no está configurado."""
+    try:
+        import wa_openrouter
+        if not wa_openrouter.disponible(conn):
+            return None
+        texto = wa_openrouter.responder(sistema, _mensaje(pregunta, contexto),
+                                         conn=conn)
+        return " ".join(str(texto or "").split())[:MAX_RESPUESTA] or None
+    except Exception as exc:
+        _log(f"sin respaldo de OpenRouter: {exc}")
+        return None
+
+
 def _generar(pregunta, sistema, api_key, modelo, persona, contexto, conn):
     """
     Llama al modelo con un primer tope de `TIMEOUT_S` y un reintento corto de
@@ -661,8 +690,8 @@ def responder(texto, persona, contexto=None, conn=None, debug=False):
         return (None, "apagada") if debug else None
 
     api_key, modelo = _credenciales()
-    if not (api_key and modelo):
-        return (None, "sin_api") if debug else None
+    motivo = "sin_api"
+    respuesta = None
 
     try:
         sistema = prompt_sistema(persona, conn=conn)
@@ -670,10 +699,17 @@ def responder(texto, persona, contexto=None, conn=None, debug=False):
         _log(f"sin prompt completo, se usa el base: {exc}")
         sistema = _PROMPT
 
-    respuesta, motivo = _generar(pregunta, sistema, api_key, modelo, persona,
-                                 contexto, conn)
+    if api_key and modelo:
+        respuesta, motivo = _generar(pregunta, sistema, api_key, modelo, persona,
+                                     contexto, conn)
+
+    if not respuesta:
+        respuesta = _respaldar_ia(pregunta, sistema, contexto, conn)
+        if respuesta:
+            motivo = "ok"
 
     if respuesta:
+        _marcar_ia()
         registrar_pregunta(pregunta, usuario, respuesta, conn=conn,
                            chat_id=_chat(persona))
         return (respuesta, motivo) if debug else respuesta

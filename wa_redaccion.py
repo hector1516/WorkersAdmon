@@ -284,6 +284,21 @@ def _pausar_ia(motivo):
     print(f"[wa_redaccion] IA en pausa {SIN_IA_SEG} s: {motivo}")
 
 
+def _respaldar(original, kb=None):
+    """Intenta OpenRouter (gratuito) cuando Gemini falló. Nunca lanza."""
+    try:
+        import wa_openrouter
+        if not wa_openrouter.disponible():
+            return original
+        nuevo = wa_openrouter.responder(PROMPT, original)
+        if not _valida(original, nuevo):
+            return original
+        return nuevo.strip()
+    except Exception as exc:
+        print(f"[wa_redaccion] sin respaldo: {exc}")
+        return original
+
+
 def mejorar(texto, kb=None):
     """
     Reescribe el texto para que suene natural, sin cambiar ningun dato.
@@ -303,15 +318,15 @@ def mejorar(texto, kb=None):
         api_key = str(cfg.get("api_key") or "").strip()
         modelo = str(cfg.get("model") or "").strip()
         if provider != PROVEEDOR or not api_key or not modelo:
-            return texto
+            return _respaldar(original, kb)
 
         try:
             nuevo = _llamar(_prompt(original), api_key, modelo)
         except Exception as exc:
-            # Tiempo agotado o proveedor caido: se manda el original y no se
-            # vuelve a pagar la espera en cada mensaje durante 10 minutos.
+            # Tiempo agotado o proveedor caido: se intenta el respaldo antes de
+            # rendirse. Si tambien falla, se manda el original.
             _pausar_ia(exc)
-            return texto
+            return _respaldar(original, kb)
         if not _valida(original, nuevo):
             return texto
         return nuevo.strip()
