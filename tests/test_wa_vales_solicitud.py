@@ -139,10 +139,11 @@ class ValesSolicitudWa(unittest.TestCase):
         return wa_vales_solicitud.atender(datos(texto), persona=persona)
 
     def hasta_resumen(self):
-        """Recorre monto -> vehículo -> cliente -> motivo y da el resumen."""
+        """Recorre monto -> vehículo -> cliente -> confirmación -> motivo."""
         self.atender("solicitar vale")
         self.atender("sí")
         self.atender("Cementos del Norte")
+        self.atender("sí")
         return self.atender("Mantenimiento de planta")
 
     # ── monto y vehículo ────────────────────────────────────────────────────

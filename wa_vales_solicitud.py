@@ -773,19 +773,17 @@ def _continuar(estado, usuario, texto, norm, conn):
             if motivo == "base":
                 return TEXTO_CLIENTE
             return TEXTO_SIN_CLIENTE.format(cliente=_texto(texto, MAX_CLIENTE))
-        # Si el nombre no fue exacto, se confirma antes de usarlo: un vale con
-        # el cliente equivocado se cobra a quien no es.
-        if not cliente.get("exacto", True):
-            datos["cliente_candidato"] = cliente
-            datos["espera"] = "confirmar_cliente"
-            try:
-                _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
-                                 PASO_CAPTURA, datos, conn,
-                                 estado_id=estado.get("id"))
-            except Exception as exc:
-                _log(f"no se pudo pedir la confirmación del cliente: {exc}")
-            return TEXTO_CLIENTE_CONFIRMA.format(cliente=cliente["nombre"])
-        datos["cliente"] = cliente
+        # Se confirma siempre antes de usar el cliente, venga completo o
+        # parcial: un vale con el cliente equivocado se cobra a quien no es.
+        datos["cliente_candidato"] = cliente
+        datos["espera"] = "confirmar_cliente"
+        try:
+            _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                             PASO_CAPTURA, datos, conn,
+                             estado_id=estado.get("id"))
+        except Exception as exc:
+            _log(f"no se pudo pedir la confirmación del cliente: {exc}")
+        return TEXTO_CLIENTE_CONFIRMA.format(cliente=cliente["nombre"])
 
     elif espera == "descripcion":
         descripcion = _texto(texto, MAX_DESCRIPCION)
