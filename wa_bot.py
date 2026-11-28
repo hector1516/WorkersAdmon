@@ -1536,6 +1536,10 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         return None
 
     kb_propia = kb is None
+    # `con_base` se calcula ANTES de cargar la kb: despues, `kb` ya no es None
+    # y la condicion `kb is None or conn is not None` daba False aunque el
+    # llamador no hubiera inyectado nada (la busqueda de archivos se saltaba).
+    con_base = kb_propia or conn is not None
     if kb is None:
         kb = cargar_kb()
     persona = _identificar(telefono, kb)
@@ -1624,14 +1628,14 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         # la IA y del fallback: si el mensaje pide un archivo, la respuesta es
         # la lista, no una redacción libre.
         archivos = _respuesta_archivos(
-            norm, persona, conn, permitido=kb is None or conn is not None)
+            norm, persona, conn, permitido=con_base)
         if archivos:
             return archivos
 
     # Búsqueda de correo en Mailbox, solo cuentas del usuario.
     if persona:
         correo = _respuesta_correo(norm, crudo, persona, conn,
-                                    permitido=kb is None or conn is not None)
+                                    permitido=con_base)
         if correo:
             return correo
 
@@ -1666,7 +1670,7 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         return _saludo_desconocido()      # desconocido: formal y sin chiste
     elif tema:
         ia = _respuesta_ia(crudo, persona, chat_id, conn,
-                           permitido=kb is None or conn is not None)
+                           permitido=con_base)
         if ia:
             return ia
         cuerpo = _respuesta_canalizar(kb, tema)
@@ -1675,11 +1679,11 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         # segura, se dice, se reconoce el tema si se alcanzo y se ofrece
         # responsable o menu. Nunca se inventa un dato.
         ia = _respuesta_ia(crudo, persona, chat_id, conn,
-                           permitido=kb is None or conn is not None)
+                           permitido=con_base)
         if ia:
             return ia
         _registrar_sin_respuesta(persona, chat_id, crudo, conn) if (
-            kb is None or conn is not None) else None
+            con_base) else None
         return _respuesta_sin_intencion(nombre, norm, kb)
 
     return _con_humor(cuerpo, persona, norm, tema, obtener=obtener)
