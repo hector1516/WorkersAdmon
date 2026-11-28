@@ -4,8 +4,11 @@ Consultas internas de solo lectura del bot de WhatsApp
 
 `responder(norm, usuario_id, conn=None, conn_quotely=None)` contesta datos
 PROPIOS del usuario registrado (vales, reportes, tickets, kilómetros y
-cotizaciones). Nunca crea ni modifica nada y nunca consulta datos de otra
-persona.
+cotizaciones). Nunca crea ni modifica nada.
+
+`vales_de(conn, usuario_id, nombre)` es la unica excepcion y la decide
+`wa_politicas`: los administradores pueden preguntar por los vales de otra
+persona. El motor del bot es quien comprueba el permiso antes de llamarla.
 
 Contrato:
 
@@ -29,7 +32,6 @@ kilómetros, cotizaciones.
 
     python -m unittest tests.test_wa_consultas -v
 """
-import json
 import re
 import unicodedata
 from datetime import date, datetime
@@ -40,9 +42,6 @@ MENSAJE_ERROR = "No pude consultar eso en este momento; intenta más tarde."
 MENSAJE_COTIZACIONES_CERRADAS = ("Las cotizaciones solo las consulta el equipo "
                                  "autorizado; te canalizo con Priscila.")
 MENSAJE_SIN_COTIZACIONES = "No hay cotizaciones de materiales registradas."
-
-CLAVE_COTIZACIONES = "wa_bot_cotizaciones"
-IDS_COTIZACIONES_DEFECTO = (11, 4, 2, 9, 3, 10)
 
 MESES = ("ene", "feb", "mar", "abr", "may", "jun",
          "jul", "ago", "sep", "oct", "nov", "dic")
@@ -100,8 +99,6 @@ SQL_KM_ULTIMO = """
     WHERE IdUsuario = %s AND FechaHora >= %s
     ORDER BY FechaHora DESC, Id DESC
 """
-
-SQL_CONFIG = "SELECT Valor FROM HUB_Config WHERE Clave = %s"
 
 # Cotizaciones de materiales: las MISMAS tablas del módulo de Admon
 # (`IndiceMateriales` + `Partidas`) en `ECCSA_Admon`. `Color` es el estatus
@@ -252,9 +249,21 @@ def _una(conn, sql, params):
 
 # ─── Vales ───────────────────────────────────────────────────────────────────
 
-def _respuesta_vales(conn, usuario_id):
+def _respuesta_vales(conn, usuario_id, nombre=None):
+    """
+    Vales pendientes de comprobante. Con `nombre` el texto va en tercera
+    persona (lo pide un administrador); sin el, es la consulta propia.
+    """
     filas = _filas(conn, SQL_VALES, (usuario_id,))
+
+    if nombre:
+        sujeto, posesivo = f"{nombre} ", "tiene"
+    else:
+        sujeto, posesivo = "", "tienes"
+
     if not filas:
+        if nombre:
+            return f"{nombre} no tiene vales pendientes."
         return "No tienes vales pendientes."
 
     try:
@@ -268,10 +277,27 @@ def _respuesta_vales(conn, usuario_id):
                       f"{_fecha(fila[2])}")
 
     if total == 1:
-        encabezado = "Tienes 1 vale pendiente de comprobante."
+        encabezado = f"{sujeto}{posesivo} 1 vale pendiente de comprobante."
     else:
-        encabezado = (f"Tienes {total} vales pendientes de comprobante.")
+        encabezado = f"{sujeto}{posesivo} {total} vales pendientes de comprobante."
+    encabezado = encabezado[0].upper() + encabezado[1:]
     return encabezado + " Los más recientes:\n" + "\n".join(lineas)
+
+
+def vales_de(conn, usuario_id, nombre=""):
+    """
+    Vales de OTRA persona, en tercera persona. La politica (`wa_politicas`)
+    decide quien puede pedirlo; este modulo solo redacta el dato.
+    """
+    return _respuesta_vales(conn, usuario_id, str(nombre or "").strip() or None)
+
+
+def tema(texto):
+    """
+    Tema de la consulta interna (o None). Publico para que `wa_bot` sepa si el
+    mensaje habla de vales antes de decidir de quien son.
+    """
+    return _detectar(_normalizar(texto))
 
 
 # ─── Reportes ────────────────────────────────────────────────────────────────
@@ -374,21 +400,13 @@ def _respuesta_km(conn, usuario_id):
 # ─── Cotizaciones ────────────────────────────────────────────────────────────
 
 def _ids_autorizados(conn):
-    """Ids permitidos desde `HUB_Config`; si falta o está rota, el defecto."""
-    fila = _una(conn, SQL_CONFIG, (CLAVE_COTIZACIONES,))
-    if not fila:
-        return set(IDS_COTIZACIONES_DEFECTO)
-    try:
-        datos = json.loads(str(fila[0] or ""))
-    except (TypeError, ValueError):
-        return set(IDS_COTIZACIONES_DEFECTO)
-    if not isinstance(datos, list):
-        return set(IDS_COTIZACIONES_DEFECTO)
-    try:
-        ids = {int(dato) for dato in datos}
-    except (TypeError, ValueError):
-        return set(IDS_COTIZACIONES_DEFECTO)
-    return ids or set(IDS_COTIZACIONES_DEFECTO)
+    """
+    Ids permitidos por `wa_politicas` (`wa_bot_cotizaciones`). Se conserva
+    esta funcion porque `wa_persona` la usa; la politica vive en un solo lugar.
+    """
+    import wa_politicas
+    ids = wa_politicas._ids(wa_politicas.CLAVE_COTIZACIONES, conn)
+    return ids if ids is not None else set(wa_politicas.COTIZACIONES_DEFECTO)
 
 
 def _folio_pedido(texto):
@@ -520,7 +538,8 @@ def _respuesta_cotizaciones_lista(conn):
 
 
 def _respuesta_cotizaciones(conn, usuario_id, texto):
-    if usuario_id not in _ids_autorizados(conn):
+    import wa_politicas
+    if not wa_politicas.puede_ver_cotizaciones(usuario_id, conn):
         return MENSAJE_COTIZACIONES_CERRADAS
     tipo, valor = _folio_pedido(texto)
     if tipo == "num":

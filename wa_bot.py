@@ -44,6 +44,13 @@ Reglas de contenido:
 - Todo lo que se sabe del personal (nombre y telefono) es publico y se puede
   compartir. La identidad del que escribe se resuelve por los ultimos 10
   digitos del telefono contra `HUB_UsuariosWhatsapp`.
+- La presencia es el escaneo del WiFi (`wa_presencia`), no un checador: se
+  contesta citando la fuente y la hora, y se avisa una vez de la limitacion.
+  Cualquier registrado puede preguntar.
+- Los vales de otra persona solo los consulta quien esta en
+  `wa_bot_vales_otros` (`wa_politicas`); a los demas se les canaliza.
+- Si el mensaje no se entiende, se dice que tema se alcanzo a entender y, si
+  hay responsable en `wa_bot_rutas`, se ofrece. Nunca se inventa el dato.
 """
 import json
 import random
@@ -56,6 +63,8 @@ from urllib.parse import quote
 from tz_mx import now_mx
 import wa_consultas
 import wa_persona
+import wa_politicas
+import wa_presencia
 import wa_redaccion
 import wa_volt
 
@@ -139,6 +148,30 @@ TEMAS = (
                   "computadora", "computadoras", "red", "redes", "it", "ti")),
 )
 
+# Temas que se reconocen cuando el mensaje no alcanzo a ser una consulta ni
+# una intencion clara. Solo sirven para decir "entiendo que preguntas por X"
+# y canalizar; jamas para contestar un dato que no esta confirmado.
+FALLBACK_TEMAS = (
+    ("cotización", ("cotizacion", "cotizaciones", "cotizar", "presupuesto"),
+     "ventas"),
+    ("vales", ("vale", "vales", "comprobante"), "default"),
+    ("reportes", ("reporte", "reportes"), "reportes"),
+    ("facturas", ("factura", "facturas", "cfdi"), "facturas"),
+    ("pagos", ("pago", "pagos", "cobranza", "adeudo", "adeudos"), "cobranza"),
+    ("clientes", ("cliente", "clientes"), "default"),
+    ("automóviles", ("auto", "autos", "automovil", "automoviles", "vehiculo",
+                     "vehiculos", "flotilla"), "automoviles"),
+    ("kilómetros", ("kilometro", "kilometros", "km", "odometro"), "automoviles"),
+    ("asistencia", ("asistencia", "checador", "entrada", "salida"), "default"),
+    ("horarios", ("horario", "horarios"), "default"),
+    ("dirección", ("direccion", "ubicacion"), "default"),
+    ("teléfonos", ("telefono", "telefonos"), "default"),
+    ("sistemas", ("sistema", "sistemas", "soporte", "computadora"), "sistemas"),
+    ("proveedores", ("proveedor", "proveedores"), "ventas"),
+    ("vacaciones", ("vacacion", "vacaciones", "permiso", "incapacidad"),
+     "default"),
+)
+
 # Palabras que apagan el humor: si hay una, el mensaje es serio.
 URGENTES = ("urgente", "emergencia", "accidente", "riesgo", "fuego",
             "no funciona", "caido", "parado", "hoy mismo")
@@ -164,10 +197,24 @@ INTENCIONES = {
                   "a que se dedican", "catalogo"),
     "canalizar": ("hablar con alguien", "hablar con una persona", "con quien",
                   "me pasas", "pasame", "asesor", "ejecutivo", "atiende"),
+    "presencia": ("quien esta", "quienes estan", "quien anda", "quienes andan",
+                  "quien se encuentra", "quienes se encuentran",
+                  "quien esta en la oficina", "quienes estan en la oficina",
+                  "hay alguien", "saben quien esta"),
     "saludo": ("hola", "buen dia", "buenos dias", "buenas tardes",
                "buenas noches", "buenas", "que tal", "quien eres",
                "quien habla", "informes", "ayuda"),
 }
+
+# Presencia por red: se cita SIEMPRE la fuente y la hora, y se aclara una vez
+# la limitacion (es el WiFi, no un checador).
+FUENTE_PRESENCIA = "Según el módulo de asistencia por red"
+LIMITE_PRESENCIA = ("La detección es por el WiFi de la oficina; si el teléfono "
+                    "está apagado o sin red, puede no aparecer.")
+
+# Tercera persona: no se comparten los vales ajenos sin permiso.
+MENSAJE_VALES_AJENOS = ("No puedo compartir los vales de otra persona. Si es "
+                        "por trabajo, te canalizo con {responsables}.")
 
 MENU = (
     "Puedo ayudarte con:\n"
@@ -519,6 +566,134 @@ def _es_prohibido(norm):
     return _contiene(norm, PROHIBIDO)
 
 
+def _tema_fallback(norm):
+    """Tema amplio del mensaje no entendido: `(etiqueta, ruta)` o `(None, None)`."""
+    for etiqueta, palabras, ruta in FALLBACK_TEMAS:
+        if _contiene(norm, palabras):
+            return etiqueta, ruta
+    return None, None
+
+
+def _es_presencia_global(norm):
+    return _contiene(norm, INTENCIONES["presencia"])
+
+
+def _es_presencia_personal(norm):
+    """«¿está X?», «¿ya llegó X?»: hace falta una persona nombrada aparte."""
+    return _contiene(norm, ("esta", "estan", "llego", "llega", "llegaron",
+                            "vino", "vinieron", "ha llegado", "han llegado",
+                            "anda", "andan", "se encuentra", "aparecio"))
+
+
+def _hora(valor):
+    """Hora corta `HH:MM` de un datetime o de un texto con hora."""
+    if isinstance(valor, datetime):
+        return valor.strftime("%H:%M")
+    texto = str(valor or "").strip()
+    m = re.search(r"(\d{1,2}):(\d{2})", texto)
+    if m:
+        return f"{int(m.group(1)):02d}:{m.group(2)}"
+    return texto
+
+
+def _lista_nombres(nombres):
+    """«Ana, Luis y Pedro»."""
+    partes = [str(n).strip() for n in nombres if str(n or "").strip()]
+    if not partes:
+        return ""
+    if len(partes) == 1:
+        return partes[0]
+    return ", ".join(partes[:-1]) + " y " + partes[-1]
+
+
+def _respuesta_presencia(conn=None, ahora=None, persona=None):
+    """
+    Quien esta en la oficina, citando fuente y hora. Con `persona`, la ultima
+    deteccion de esa persona; sin ella, la lista de presentes.
+
+    La deteccion es del WiFi, no un checador: el texto lo dice y nunca
+    convierte un escaneo viejo en un "si esta".
+    """
+    if persona:
+        nombre = _nombre_pila(persona.get("nombre")) or "esa persona"
+    else:
+        nombre = ""
+
+    try:
+        minutos = wa_presencia.minutos_ventana(conn)
+        if persona:
+            datos = wa_presencia.de_usuario(persona.get("id"), conn=conn,
+                                            minutos=minutos, ahora=ahora)
+            if datos is None:
+                return (f"{FUENTE_PRESENCIA}, no tengo registro de {nombre}. "
+                        f"{LIMITE_PRESENCIA}")
+            hora = _hora(datos.get("ultima"))
+            if datos.get("presente"):
+                texto = (f"{FUENTE_PRESENCIA}, {nombre} está en la oficina: "
+                         f"se le detectó a las {hora}.")
+            else:
+                texto = (f"{FUENTE_PRESENCIA}, a {nombre} se le detectó por "
+                         f"última vez a las {hora}; después de eso no ha "
+                         "aparecido.")
+            return f"{texto} {LIMITE_PRESENCIA}"
+
+        lista = wa_presencia.presentes(conn=conn, minutos=minutos, ahora=ahora)
+    except Exception as exc:
+        print(f"[wa_bot] sin presencia por red: {exc}")
+        return ("No pude consultar el módulo de asistencia por red en este "
+                "momento; intenta más tarde.")
+
+    if not lista:
+        momento = ahora or now_mx()
+        return (f"{FUENTE_PRESENCIA}, a las {_hora(momento)} no hay nadie "
+                f"detectado. {LIMITE_PRESENCIA}")
+
+    horas = [_hora(p.get("ultima")) for p in lista if p.get("ultima")]
+    hora = max(horas) if horas else _hora(ahora or now_mx())
+    gente = "persona" if len(lista) == 1 else "personas"
+    nombres = _lista_nombres([p.get("nombre") for p in lista])
+    return (f"{FUENTE_PRESENCIA}, a las {hora} hay {len(lista)} {gente}: "
+            f"{nombres}. {LIMITE_PRESENCIA}")
+
+
+def _persona_ajena_vales(norm, persona, kb):
+    """
+    La persona de la que se preguntan los vales, si NO es quien escribe. Con
+    «mis vales» o sin una tercera persona clara devuelve None.
+    """
+    if wa_consultas.tema(norm) != "vales":
+        return None
+    if _contiene(norm, ("mis", "mios", "mias", "tengo")):
+        return None
+    otro = _persona_mencionada(norm, kb)
+    if not otro or otro.get("id") == persona.get("id"):
+        return None
+    if not _contiene(norm, ("tiene", "tienen", "debe", "deben", "de", "del",
+                            "cuantos", "cuantas", "cuales")):
+        return None
+    return otro
+
+
+def _respuesta_vales_ajenos(persona, otro, kb, conn=None):
+    """
+    Vales de otra persona: solo con permiso de `wa_bot_vales_otros`. Sin
+    permiso se canaliza; con permiso se lista igual que la consulta propia,
+    pero en tercera persona.
+    """
+    if not wa_politicas.puede_ver_vales_de(persona.get("id"), conn=conn):
+        items = _resolver_ruta("cobranza", kb)
+        return MENSAJE_VALES_AJENOS.format(
+            responsables=_frase_responsables(items, kb))
+    try:
+        if conn is None:
+            conn = _conexion()
+        nombre = str(otro.get("nombre") or "").strip()
+        return wa_consultas.vales_de(conn, otro.get("id"), nombre)
+    except Exception as exc:
+        print(f"[wa_bot] sin vales de {otro.get('id')}: {exc}")
+        return wa_consultas.MENSAJE_ERROR
+
+
 # ─── Datos publicos ──────────────────────────────────────────────────────────
 
 def _esta_abierto(ahora=None):
@@ -579,10 +754,6 @@ def _respuesta_servicios(kb):
     dato = _dato_empresa(kb)
     return ("No tengo el catálogo a mano." +
             (f" Te lo comparten: {dato}" if dato else f" Escríbenos en {SITIO}."))
-
-
-def _respuesta_menu(kb):
-    return MENU
 
 
 # ─── Kilometraje ─────────────────────────────────────────────────────────────
@@ -877,17 +1048,29 @@ def _cabe(texto, frase):
     return bool(frase) and len(texto) + len(frase) + 2 <= MAX_RESPUESTA
 
 
-def _respuesta_sin_intencion(nombre, obtener):
+def _respuesta_sin_intencion(nombre, norm, kb):
     """
-    Usuario registrado con un mensaje que no se entiende.
+    Mensaje que no se entiende.
 
-    Antes soltaba un hecho suyo (kilómetros, vales) sin venir a cuento y
-    después el menú; parecía un mensaje random. Ahora se dice claro que no se
-    entendió y se ofrece el menú. El sarcasmo queda para el saludo y para
-    cuando la persona insulta al bot, no para respuestas que no vienen al caso.
+    Primero se intenta reconocer el TEMA por palabras clave: si se alcanza, se
+    dice que se entendio y, si hay responsable en `wa_bot_rutas`, se ofrece su
+    nombre y telefono. Nunca se contesta un dato que no esta confirmado ni se
+    inventa nada. Si no hay tema, se admite y se muestra el menu.
     """
+    etiqueta, ruta = _tema_fallback(norm)
     quien = f"{nombre}, " if nombre else ""
-    return f"{quien}no entendí ese mensaje. {MENU_CORTO}"
+
+    if etiqueta:
+        texto = (f"{quien}entiendo que preguntas por {etiqueta}. No tengo ese "
+                 "dato confirmado y no te lo voy a inventar.")
+        items = _resolver_ruta(ruta, kb) if ruta else []
+        if items:
+            texto += f" Te canalizo con {_frase_responsables(items, kb)}."
+        return texto
+
+    if nombre:
+        return f"{quien}no entendí ese mensaje. {MENU_CORTO}"
+    return f"No entendí ese mensaje.\n\n{MENU}"
 
 
 def _respuesta_insulto(persona, norm, kb, conn=None, permitido=True):
@@ -1063,9 +1246,24 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         return _con_humor(_respuesta_opcion(opcion, kb, ahora), persona, norm,
                           None, obtener=obtener)
 
-    # Consultas internas de solo lectura: solo para personal registrado. Si no
-    # hay consulta clara, se sigue el flujo general del bot.
+    persona_nombrada = _persona_mencionada(norm, kb)
+
+    # Presencia por red: informacion de oficina, no datos personales. Cualquier
+    # registrado puede preguntar; se cita la fuente y la hora.
     if persona:
+        if _es_presencia_global(norm):
+            return _respuesta_presencia(conn, ahora)
+        if persona_nombrada and _es_presencia_personal(norm):
+            return _respuesta_presencia(conn, ahora, persona_nombrada)
+
+    # Consultas internas de solo lectura: solo para personal registrado. Si no
+    # hay consulta clara, se sigue el flujo general del bot. Los vales de otra
+    # persona se revisan antes: la consulta propia los contestaria como si
+    # fueran de quien pregunta.
+    if persona:
+        otro = _persona_ajena_vales(norm, persona, kb)
+        if otro is not None:
+            return _respuesta_vales_ajenos(persona, otro, kb, conn)
         consulta = wa_consultas.responder(norm, persona.get("id"), conn=conn)
         if consulta:
             return _con_humor(consulta, persona, norm, _tema(norm),
@@ -1078,7 +1276,6 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         return _respuesta_canalizar(
             kb, tema or "default", prefijo="No puedo compartir eso;")
 
-    persona_nombrada = _persona_mencionada(norm, kb)
     if persona_nombrada and _contiene(norm, INTENCIONES["canalizar"]):
         items = [(str(persona_nombrada.get("nombre") or "").strip(),
                   str(persona_nombrada.get("telefono") or "").strip())]
@@ -1103,11 +1300,9 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         return _saludo_desconocido()      # desconocido: formal y sin chiste
     elif tema:
         cuerpo = _respuesta_canalizar(kb, tema)
-    elif persona:
-        # Registrado con un mensaje que no se entiende: se contesta con algo
-        # suyo, no con el saludo de siempre (era el bug del "menú seco").
-        return _respuesta_sin_intencion(nombre, obtener)
     else:
-        return _respuesta_menu(kb)
+        # No se entendio: se dice, se reconoce el tema si se alcanzo y se
+        # ofrece responsable o menu. Nunca se inventa un dato.
+        return _respuesta_sin_intencion(nombre, norm, kb)
 
     return _con_humor(cuerpo, persona, norm, tema, obtener=obtener)

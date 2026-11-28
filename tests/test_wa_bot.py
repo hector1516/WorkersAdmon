@@ -31,6 +31,8 @@ sys.path.insert(0, REPO)
 import wa_bot  # noqa: E402
 import wa_consultas  # noqa: E402
 import wa_persona  # noqa: E402
+import wa_politicas  # noqa: E402
+import wa_presencia  # noqa: E402
 import eccsa_db  # noqa: E402
 
 CHAT = "5218123211516@c.us"
@@ -582,6 +584,146 @@ class InsultoEnBot(unittest.TestCase):
         r = self.responder(self.MENSAJE)
         self.assertNotIn("Acepto la queja", r)
         self.assertIn("Priscila", r)
+
+
+class PresenciaEnBot(unittest.TestCase):
+    """«¿quién está?» y «¿está X?» citan módulo y hora, nunca inventan."""
+
+    def setUp(self):
+        self.kb = kb_falso()
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+        self._presentes = wa_presencia.presentes
+        self._de_usuario = wa_presencia.de_usuario
+        self._minutos = wa_presencia.minutos_ventana
+        wa_presencia.minutos_ventana = lambda conn=None: 15
+
+    def tearDown(self):
+        wa_bot.random.random = self._azar
+        wa_presencia.presentes = self._presentes
+        wa_presencia.de_usuario = self._de_usuario
+        wa_presencia.minutos_ventana = self._minutos
+
+    def responder(self, texto, telefono=REGISTRADO):
+        return wa_bot.responder(CHAT, telefono, texto, kb=self.kb,
+                                ahora=LUNES_10)
+
+    def test_quien_esta_cita_modulo_y_hora(self):
+        wa_presencia.presentes = lambda conn=None, minutos=15, ahora=None: [
+            {"id": 5, "nombre": "Héctor Salas",
+             "ultima": datetime(2026, 11, 23, 10, 0)},
+            {"id": 3, "nombre": "Rosy Lopez",
+             "ultima": datetime(2026, 11, 23, 9, 58)},
+        ]
+        r = self.responder("¿quiénes están en la oficina?")
+        self.assertIn("módulo de asistencia por red", r)
+        self.assertIn("10:00", r)
+        self.assertIn("2 personas", r)
+        self.assertIn("Héctor Salas", r)
+        self.assertIn("Rosy Lopez", r)
+        self.assertIn("WiFi de la oficina", r)
+
+    def test_esta_hector_responde_con_ultima_deteccion(self):
+        wa_presencia.de_usuario = (
+            lambda usuario_id, conn=None, minutos=15, ahora=None: {
+                "id": 5, "nombre": "Héctor Salas",
+                "ultima": datetime(2026, 11, 23, 10, 15),
+                "presente": False})
+        r = self.responder("¿ya llegó Héctor?")
+        self.assertIn("módulo de asistencia por red", r)
+        self.assertIn("última vez a las 10:15", r)
+        self.assertIn("no ha aparecido", r)
+
+    def test_esta_hector_presente(self):
+        wa_presencia.de_usuario = (
+            lambda usuario_id, conn=None, minutos=15, ahora=None: {
+                "id": 5, "nombre": "Héctor Salas",
+                "ultima": datetime(2026, 11, 23, 9, 55),
+                "presente": True})
+        r = self.responder("¿está Héctor?")
+        self.assertIn("Héctor está en la oficina", r)
+        self.assertIn("09:55", r)
+
+
+class ValesDeOtroEnBot(unittest.TestCase):
+    """Solo quien puede ver vales ajenos los ve; a los demás se canaliza."""
+
+    def setUp(self):
+        self.kb = kb_falso()
+        self._politica = wa_politicas.puede_ver_vales_de
+        self._vales_de = wa_consultas.vales_de
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+        self.pedidos = []
+
+        def vales_de(conn, usuario_id, nombre=""):
+            self.pedidos.append((usuario_id, nombre))
+            return f"{nombre} tiene 2 vales pendientes de comprobante."
+
+        wa_consultas.vales_de = vales_de
+
+    def tearDown(self):
+        wa_politicas.puede_ver_vales_de = self._politica
+        wa_consultas.vales_de = self._vales_de
+        wa_bot.random.random = self._azar
+
+    def responder(self, texto, telefono=REGISTRADO):
+        # `conn` falso: el motor no abre la base real.
+        return wa_bot.responder(CHAT, telefono, texto, kb=self.kb,
+                                conn=BaseKm())
+
+    def test_admin_ve_los_vales_de_otro(self):
+        wa_politicas.puede_ver_vales_de = lambda usuario_id, conn=None: True
+        r = self.responder("¿cuántos vales tiene Héctor?")
+        self.assertIn("Héctor Salas tiene 2 vales pendientes", r)
+        self.assertEqual(self.pedidos, [(5, "Héctor Salas")])
+
+    def test_ingeniero_no_ve_los_vales_de_otro(self):
+        wa_politicas.puede_ver_vales_de = lambda usuario_id, conn=None: False
+        r = self.responder("¿qué vales debe Héctor?")
+        self.assertIn("No puedo compartir los vales de otra persona", r)
+        self.assertIn("Priscila", r)
+        self.assertIn("528144444444", r)
+        self.assertEqual(self.pedidos, [])
+
+
+class FallbackConCriterio(unittest.TestCase):
+    """Si no se entiende, se reconoce el tema y se canaliza; no se inventa."""
+
+    def setUp(self):
+        self.kb = kb_falso()
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+
+    def tearDown(self):
+        wa_bot.random.random = self._azar
+
+    def responder(self, texto, telefono=REGISTRADO):
+        return wa_bot.responder(CHAT, telefono, texto, kb=self.kb)
+
+    def test_fallback_con_tema_y_responsable(self):
+        r = self.responder("necesito un proveedor nuevo")
+        self.assertIn("Daniel, entiendo que preguntas por proveedores", r)
+        self.assertIn("No tengo ese dato confirmado", r)
+        self.assertIn("Alejandro", r)
+        self.assertIn("528122222222", r)
+
+    def test_fallback_canaliza_a_priscila_si_es_el_default(self):
+        r = self.responder("¿cuándo son las vacaciones?")
+        self.assertIn("entiendo que preguntas por vacaciones", r)
+        self.assertIn("Priscila", r)
+        self.assertIn("528144444444", r)
+
+    def test_fallback_sin_tema_pide_aclarar(self):
+        r = self.responder("asdf qwerty")
+        self.assertIn("no entendí ese mensaje", r)
+        self.assertIn(wa_bot.MENU_CORTO, r)
+
+    def test_desconocido_sin_tema_recibe_menu(self):
+        r = self.responder("asdf qwerty", telefono=DESCONOCIDO)
+        self.assertIn("No entendí ese mensaje", r)
+        for numero in ("1.", "2.", "3.", "4.", "5."):
+            self.assertIn(numero, r)
 
 
 if __name__ == "__main__":
