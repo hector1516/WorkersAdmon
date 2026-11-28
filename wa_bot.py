@@ -1494,6 +1494,25 @@ def pide_otra_consulta(texto):
     return False
 
 
+# Palabras que no piden nada: si el mensaje es solo cortesía, no se gasta IA.
+CORTESIA = frozenset((
+    "gracias", "muchas", "mil", "ok", "okay", "va", "sale", "perfecto",
+    "entendido", "de", "acuerdo", "adios", "hasta", "luego", "buenas",
+    "noches", "dia", "dias", "tardes", "nos", "vemos", "bien",
+))
+
+
+def _solo_cortesia(norm):
+    """True si el mensaje completo es «gracias», «ok», «hasta luego», etc."""
+    palabras = re.sub(r"[^\w\s]", " ", norm).split()
+    return 0 < len(palabras) <= 4 and all(p in CORTESIA for p in palabras)
+
+
+def _respuesta_cortesia(nombre):
+    quien = f", {nombre}" if nombre else ""
+    return (f"Con gusto{quien}. Si necesitas otra cosa, aquí andamos.")
+
+
 def _pide_vale(norm):
     """True si el mensaje pide levantar un vale (lo decide el módulo)."""
     try:
@@ -1599,6 +1618,10 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     # Sarcasmo con hechos propios, diferido: solo se pide si se va a usar.
     obtener = _sarcasmo_diferido(persona, kb, conn,
                                  permitido=kb_propia or conn is not None)
+
+    # Cortesía sin pregunta («gracias», «ok», «hasta luego»): no necesita IA.
+    if _solo_cortesia(norm):
+        return _respuesta_cortesia(nombre)
 
     # Opcion numerica del menu.
     opcion = _opcion_menu(norm)

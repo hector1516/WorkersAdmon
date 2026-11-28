@@ -96,6 +96,15 @@ class BotWa(unittest.TestCase):
                                 conn=conn)
 
     # ── desconocido ──────────────────────────────────────────────────────────
+    def test_cortesia_sola_no_consume_ia(self):
+        r = self.responder("muchas gracias")
+        self.assertIn("Con gusto", r)
+        self.assertNotIn("No entendí", r)
+
+    def test_cortesia_con_pregunta_no_se_confunde(self):
+        r = self.responder("gracias, ¿a qué hora abren?")
+        self.assertIn("9:00", r)
+
     def test_desconocido_saluda_formal_sin_chiste(self):
         r = self.responder("hola")
         self.assertIsNotNone(r)
