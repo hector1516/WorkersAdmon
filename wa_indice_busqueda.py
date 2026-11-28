@@ -392,10 +392,27 @@ def ciclo():
         return f"error al construir: {exc}"[:300], 0
 
 
+def _calentar():
+    """
+    Deja el indice en la cache del sistema tras un arranque.
+
+    La primera busqueda en frio tarda ~10 s (203 MB en disco); las siguientes
+    son instantaneas. El worker la paga al arrancar para que la persona no la
+    espere en su primer mensaje.
+    """
+    try:
+        buscar("manual", limite=1)
+    except Exception as exc:
+        _log(f"no se pudo precalentar el indice: {exc}")
+
+
 def main():
     _log(f"worker del indice de archivos (ciclo {CICLO_SEG} s, lote {LOTE})")
+    _calentar()
     while True:
         detalle, total = ciclo()
+        if total:
+            _calentar()
         heartbeat(WORKER, detail=detalle, count=total)
         time.sleep(CICLO_SEG)
 
