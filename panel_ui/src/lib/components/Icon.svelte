@@ -2,6 +2,7 @@
 	import {
 		Activity,
 		Bell,
+		BotMessageSquare,
 		Boxes,
 		Car,
 		Check,
@@ -75,6 +76,10 @@
 			case 'ticket':
 			case 'triaje':
 				return Ticket;
+			case 'bot':
+			case 'bots':
+			case 'botmessage':
+				return BotMessageSquare;
 			case 'users':
 				return Users;
 			case 'check':

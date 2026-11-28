@@ -32,6 +32,9 @@ JSON y sirve el `dist/`.
 | POST | `/api/panel/config` | guarda claves |
 | GET | `/api/panel/bot` | interruptores de Volt y del bot |
 | POST | `/api/panel/bot` | `{clave, valor}` de un interruptor |
+| GET | `/api/panel/bot/preguntas?estado=&limite=` | preguntas sin resolver o todas |
+| POST | `/api/panel/bot/preguntas/{id}` | `{accion:"resolver"\|"descartar", respuesta?}` |
+| GET | `/api/panel/bot/metricas?dias=` | resumen de preguntas, respuestas e IA |
 | GET | `/api/panel/apps` | catálogo + valores |
 | POST | `/api/panel/apps` | `accion: save|edit|del|add|clasificar` |
 | GET | `/api/panel/avisos` | avisos y contexto |

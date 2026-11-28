@@ -28,6 +28,7 @@ export const RUTAS = [
 	{ id: 'avisos', patron: '/avisos', titulo: 'Avisos', icono: 'bell', sub: 'Estado de los avisos del ecosistema' },
 	{ id: 'notificaciones', patron: '/notificaciones', titulo: 'Notificaciones', icono: 'bell', sub: 'Conexión, eventos e historial' },
 	{ id: 'whatsapp', patron: '/whatsapp', titulo: 'WhatsApp', icono: 'chat', sub: 'Bandeja de conversaciones' },
+	{ id: 'bot', patron: '/bot', titulo: 'Bot', icono: 'bot', sub: 'Preguntas y métricas del bot' },
 	{ id: 'eccsita', patron: '/eccsita', titulo: 'ECCSita', icono: 'chat', sub: 'Memoria semanal del grupo' },
 	{ id: 'eccsita', patron: '/eccsita/:anio/:semana', titulo: 'ECCSita', icono: 'chat', sub: 'Crónica de la semana' },
 	{ id: 'asistencia', patron: '/asistencia', titulo: 'Asistencia', icono: 'clock', sub: 'Resumen y registros' },

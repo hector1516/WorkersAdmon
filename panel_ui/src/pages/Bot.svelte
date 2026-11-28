@@ -1,0 +1,445 @@
+<script>
+	import { onMount } from 'svelte';
+	import { get, post } from '../lib/api.js';
+	import { plural } from '../lib/texto.js';
+	import Badge from '../lib/components/Badge.svelte';
+	import Button from '../lib/components/Button.svelte';
+	import Card from '../lib/components/Card.svelte';
+	import ChartBars from '../lib/components/ChartBars.svelte';
+	import Empty from '../lib/components/Empty.svelte';
+	import Icon from '../lib/components/Icon.svelte';
+	import Kpi from '../lib/components/Kpi.svelte';
+	import Skeleton from '../lib/components/Skeleton.svelte';
+	import Toast from '../lib/components/Toast.svelte';
+
+	// Dos caras del bot: lo que preguntó la gente y lo que se contestó. Los
+	// interruptores de Volt siguen en Configuración; aquí solo se revisa.
+	const AREAS = [
+		{ id: 'preguntas', label: 'Preguntas', icono: 'chat' },
+		{ id: 'metricas', label: 'Métricas', icono: 'activity' }
+	];
+
+	const PERIODOS = [7, 14, 30];
+
+	let area = $state('preguntas');
+	let dias = $state(7);
+
+	let preguntas = $state([]);
+	let respuestas = $state({});
+	let cargando = $state(true);
+	let error = $state('');
+	let aviso = $state('');
+	let ocupado = $state(0);
+
+	let metricas = $state(null);
+	let cargandoMetricas = $state(false);
+	let errorMetricas = $state('');
+
+	function fechaCorta(iso) {
+		if (!iso) return '';
+		const d = new Date(iso);
+		if (Number.isNaN(d.getTime())) return String(iso);
+		return d.toLocaleString('es-MX', {
+			day: '2-digit',
+			month: '2-digit',
+			year: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
+	}
+
+	async function cargar() {
+		cargando = true;
+		error = '';
+		try {
+			const datos = await get('/bot/preguntas?estado=sin_respuesta&limite=50');
+			preguntas = datos?.items || [];
+			respuestas = Object.fromEntries(
+				preguntas.map((p) => [p.id, p.respuesta || ''])
+			);
+		} catch (e) {
+			error = e.message;
+			preguntas = [];
+		} finally {
+			cargando = false;
+		}
+	}
+
+	async function cargarMetricas() {
+		cargandoMetricas = true;
+		errorMetricas = '';
+		try {
+			metricas = await get(`/bot/metricas?dias=${dias}`);
+		} catch (e) {
+			errorMetricas = e.message;
+			metricas = null;
+		} finally {
+			cargandoMetricas = false;
+		}
+	}
+
+	function seleccionar(id) {
+		if (id === area) return;
+		area = id;
+		aviso = '';
+		if (id === 'metricas' && !metricas) cargarMetricas();
+	}
+
+	function periodo(valor) {
+		if (valor === dias) return;
+		dias = valor;
+		cargarMetricas();
+	}
+
+	async function actuar(p, accion) {
+		if (ocupado) return;
+		ocupado = p.id;
+		try {
+			await post(`/bot/preguntas/${p.id}`, {
+				accion,
+				respuesta: respuestas[p.id] || ''
+			});
+			preguntas = preguntas.filter((q) => q.id !== p.id);
+			delete respuestas[p.id];
+			aviso =
+				accion === 'resolver'
+					? 'Pregunta marcada como resuelta.'
+					: 'Pregunta descartada.';
+			metricas = null;
+		} catch (e) {
+			error = e.message;
+		} finally {
+			ocupado = 0;
+		}
+	}
+
+	async function reintentar() {
+		if (area === 'metricas') await cargarMetricas();
+		else await cargar();
+	}
+
+	const porDia = $derived(metricas?.por_dia || []);
+	const barras = $derived(porDia.map((d) => d.preguntas));
+	const primerDia = $derived(porDia.length ? porDia[0].dia.slice(5) : '');
+	const ultimoDia = $derived(
+		porDia.length ? porDia[porDia.length - 1].dia.slice(5) : ''
+	);
+	const pct = (n) =>
+		metricas?.preguntas ? Math.round((n / metricas.preguntas) * 100) : 0;
+
+	onMount(cargar);
+</script>
+
+<div class="bot">
+	<div class="bot__head">
+		<div class="segmented segmented--wrap" role="tablist" aria-label="Sección del bot">
+			{#each AREAS as a (a.id)}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={area === a.id}
+					class:is-active={area === a.id}
+					onclick={() => seleccionar(a.id)}
+				>
+					<Icon name={a.icono} size={16} />
+					{a.label}
+				</button>
+			{/each}
+		</div>
+
+		{#if area === 'metricas'}
+			<div class="segmented" role="group" aria-label="Periodo de las métricas">
+				{#each PERIODOS as p (p)}
+					<button
+						type="button"
+						aria-pressed={dias === p}
+						class:is-active={dias === p}
+						onclick={() => periodo(p)}
+					>
+						{p} días
+					</button>
+				{/each}
+			</div>
+		{/if}
+	</div>
+
+	<Toast tipo="ok" mensaje={aviso} oncerrar={() => (aviso = '')} />
+
+	{#if area === 'preguntas'}
+		<Toast tipo="err" mensaje={error} oncerrar={() => (error = '')} />
+
+		{#if cargando}
+			<Card titulo="Preguntas" sub="Cargando las preguntas sin resolver…">
+				{#each [1, 2, 3] as n (n)}
+					<div class="bot__skel">
+						<Skeleton alto="18px" ancho="30%" />
+						<div class="skeleton-gap"></div>
+						<Skeleton alto="14px" lineas={2} />
+					</div>
+				{/each}
+			</Card>
+		{:else if error && preguntas.length === 0}
+			<Card>
+				<Empty
+					icono="alert"
+					titulo="No se pudieron cargar las preguntas"
+					texto={error}
+				>
+					<Button variant="primary" icono="refresh" onclick={reintentar}>
+						Reintentar
+					</Button>
+				</Empty>
+			</Card>
+		{:else}
+			<Card
+				titulo="Preguntas sin resolver"
+				sub={plural(preguntas.length, 'pregunta esperando', 'preguntas esperando')}
+			>
+				{#if preguntas.length === 0}
+					<Empty
+						icono="check"
+						titulo="Nada pendiente"
+						texto="El bot no tiene preguntas esperando respuesta."
+					/>
+				{:else}
+					<div class="bot__scroll">
+						{#each preguntas as p (p.id)}
+							<article class="bot__q">
+								<header class="bot__qh">
+									<div class="bot__quien">
+										<strong>{p.usuario}</strong>
+										<span class="hint">
+											{fechaCorta(p.fecha)}{p.modo ? ` · ${p.modo}` : ''}
+										</span>
+									</div>
+									<Badge tone="warn">Sin responder</Badge>
+								</header>
+
+								<p class="bot__texto">{p.pregunta}</p>
+
+								<label class="bot__label" for={`resp-${p.id}`}>Respuesta</label>
+								<textarea
+									class="textarea"
+									id={`resp-${p.id}`}
+									rows="2"
+									placeholder="Escribe la respuesta que se guardará con la pregunta"
+									bind:value={respuestas[p.id]}
+								></textarea>
+
+								<div class="bot__acciones">
+									<Button
+										variant="primary"
+										icono="check"
+										disabled={ocupado === p.id}
+										onclick={() => actuar(p, 'resolver')}
+									>
+										Resolver
+									</Button>
+									<Button
+										variant="quiet"
+										icono="trash"
+										disabled={ocupado === p.id}
+										onclick={() => actuar(p, 'descartar')}
+									>
+										Descartar
+									</Button>
+								</div>
+							</article>
+						{/each}
+					</div>
+				{/if}
+			</Card>
+		{/if}
+	{:else}
+		<Toast tipo="err" mensaje={errorMetricas} oncerrar={() => (errorMetricas = '')} />
+
+		{#if cargandoMetricas}
+			<div class="grid" aria-hidden="true">
+				{#each [1, 2, 3, 4, 5] as n (n)}
+					<div class="kpi"><Skeleton alto="52px" /></div>
+				{/each}
+			</div>
+			<Card>
+				<Skeleton alto="18px" ancho="40%" />
+				<div class="skeleton-gap"></div>
+				<Skeleton alto="120px" />
+			</Card>
+		{:else if errorMetricas && !metricas}
+			<Card>
+				<Empty
+					icono="alert"
+					titulo="No se pudieron cargar las métricas"
+					texto={errorMetricas}
+				>
+					<Button variant="primary" icono="refresh" onclick={reintentar}>
+						Reintentar
+					</Button>
+				</Empty>
+			</Card>
+		{:else if metricas}
+			<div class="grid">
+				<Kpi
+					label="Preguntas"
+					value={metricas.preguntas}
+					hint={`últimos ${dias} días`}
+					icono="chat"
+				/>
+				<Kpi
+					label="Respondidas"
+					value={metricas.respondidas}
+					hint={`${pct(metricas.respondidas)}% del total`}
+					icono="check"
+				/>
+				<Kpi
+					label="Escaladas"
+					value={metricas.escaladas}
+					hint="pasadas a una persona"
+					tone={metricas.escaladas ? 'warn' : ''}
+					icono="users"
+				/>
+				<Kpi
+					label="IA correcta"
+					value={metricas.ia_ok}
+					hint={`${pct(metricas.ia_ok)}% del total`}
+					tone={metricas.ia_ok ? 'ok' : ''}
+					icono="activity"
+				/>
+				<Kpi
+					label="IA con error"
+					value={metricas.ia_error}
+					hint="sin respuesta de la IA"
+					tone={metricas.ia_error ? 'bad' : ''}
+					icono="alert"
+				/>
+			</div>
+
+			<Card titulo="Preguntas por día" sub={`${primerDia} a ${ultimoDia}`}>
+				<ChartBars datos={barras} etiqueta="Preguntas por día" alto="140px" />
+				<div class="bot__eje">
+					<span>{primerDia}</span>
+					<span>{plural(metricas.preguntas, 'pregunta', 'preguntas')}</span>
+					<span>{ultimoDia}</span>
+				</div>
+			</Card>
+
+			<Card titulo="Quién pregunta" sub="Los 10 usuarios con más preguntas">
+				{#if metricas.por_usuario.length === 0}
+					<Empty
+						icono="users"
+						titulo="Sin usuarios todavía"
+						texto="Cuando el bot registre preguntas, aquí aparece quién pregunta más."
+					/>
+				{:else}
+					<ul class="list">
+						{#each metricas.por_usuario as u, i (i)}
+							<li class="list__row">
+								<span class="list__main">{u.nombre}</span>
+								<span class="list__meta">
+									{plural(u.preguntas, 'pregunta', 'preguntas')}
+								</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</Card>
+		{/if}
+	{/if}
+</div>
+
+<style>
+	.bot {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		min-height: 0;
+	}
+	.bot__head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.bot__skel {
+		padding: 10px 0;
+		border-bottom: 1px solid var(--separator);
+	}
+	.bot__skel:last-child {
+		border-bottom: none;
+	}
+	.bot__q {
+		padding: 14px 0;
+		border-bottom: 1px solid var(--separator);
+	}
+	.bot__q:last-child {
+		border-bottom: none;
+	}
+	.bot__qh {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.bot__quien {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+	}
+	.bot__texto {
+		margin: 8px 0 10px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.bot__label {
+		display: block;
+		margin: 0 0 6px;
+		font-size: 13px;
+		font-weight: 590;
+		color: var(--text-2);
+	}
+	.bot__acciones {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin-top: 10px;
+	}
+	.bot__eje {
+		display: flex;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 4px;
+		font-size: 12px;
+		color: var(--text-2);
+	}
+	@media (min-width: 768px) {
+		:global(.content:has(.bot)) {
+			display: flex;
+			flex-direction: column;
+			flex: 1 1 auto;
+			min-height: 0;
+			overflow: hidden;
+			padding-bottom: 0;
+		}
+		.bot {
+			flex: 1 1 auto;
+			overflow-y: auto;
+			min-height: 0;
+		}
+		.bot :global(.card) {
+			display: flex;
+			flex-direction: column;
+			min-height: 0;
+		}
+		.bot :global(.card:has(.bot__scroll)) {
+			flex: 1 1 auto;
+		}
+		.bot__scroll {
+			flex: 1 1 auto;
+			min-height: 0;
+			overflow-y: auto;
+		}
+	}
+</style>

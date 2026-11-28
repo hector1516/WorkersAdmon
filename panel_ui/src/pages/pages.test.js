@@ -3,6 +3,7 @@ import { mount, unmount } from 'svelte';
 import Dashboard from './Dashboard.svelte';
 import Logs from './Logs.svelte';
 import Eccsita from './Eccsita.svelte';
+import Bot from './Bot.svelte';
 import Configuracion from './Configuracion.svelte';
 import { navigate } from '../lib/router.js';
 
@@ -454,5 +455,139 @@ describe('Eccsita', () => {
 
 		expect(el.querySelectorAll('.ecc-persona').length).toBe(1);
 		expect(el.querySelector('.ecc-persona').textContent).toContain('Beto');
+	});
+});
+
+describe('Bot', () => {
+	it('pinta las preguntas y resuelve una con su respuesta', async () => {
+		const llamadas = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url, opciones = {}) => {
+				llamadas.push([String(url), opciones]);
+				if (opciones.method === 'POST') {
+					return respuesta({ ok: true, id: 5, accion: 'resolver' });
+				}
+				return respuesta({
+					items: [
+						{
+							id: 5,
+							usuario: 'Ana',
+							fecha: '2026-11-27T10:30:00',
+							modo: 'ia',
+							pregunta: '¿A qué hora abren?',
+							respuesta: ''
+						},
+						{
+							id: 6,
+							usuario: 'Luis',
+							fecha: '2026-11-27T09:00:00',
+							modo: 'bot',
+							pregunta: '¿Hay vales?',
+							respuesta: ''
+						}
+					]
+				});
+			})
+		);
+
+		const el = pintar(Bot);
+		await esperar();
+
+		expect(el.textContent).toContain('Ana');
+		expect(el.textContent).toContain('¿A qué hora abren?');
+		expect(el.querySelectorAll('.bot__q').length).toBe(2);
+		expect(el.querySelectorAll('textarea').length).toBe(2);
+
+		const area = el.querySelector('#resp-5');
+		area.value = 'A las 9:00';
+		area.dispatchEvent(new Event('input'));
+		await esperar();
+
+		const resolver = [...el.querySelectorAll('.bot__q button')].find((b) =>
+			b.textContent.includes('Resolver')
+		);
+		resolver.click();
+		await esperar();
+
+		const envio = llamadas.find(([u]) => u.includes('/bot/preguntas/5'));
+		expect(envio).toBeDefined();
+		expect(envio[1].method).toBe('POST');
+		expect(JSON.parse(envio[1].body)).toEqual({
+			accion: 'resolver',
+			respuesta: 'A las 9:00'
+		});
+		expect(el.querySelectorAll('.bot__q').length).toBe(1);
+		expect(el.textContent).toContain('Pregunta marcada como resuelta.');
+	});
+
+	it('muestra las métricas con barras y top de usuarios', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url) => {
+				if (String(url).includes('/bot/metricas')) {
+					return respuesta({
+						dias: 7,
+						preguntas: 10,
+						respondidas: 7,
+						escaladas: 2,
+						ia_ok: 5,
+						ia_error: 3,
+						por_dia: [
+							{ dia: '2026-11-21', preguntas: 1 },
+							{ dia: '2026-11-22', preguntas: 3 },
+							{ dia: '2026-11-23', preguntas: 0 },
+							{ dia: '2026-11-24', preguntas: 2 },
+							{ dia: '2026-11-25', preguntas: 1 },
+							{ dia: '2026-11-26', preguntas: 2 },
+							{ dia: '2026-11-27', preguntas: 1 }
+						],
+						por_usuario: [{ nombre: 'Ana', preguntas: 6 }]
+					});
+				}
+				return respuesta({ items: [] });
+			})
+		);
+
+		const el = pintar(Bot);
+		await esperar();
+
+		const tab = [...el.querySelectorAll('.segmented button')].find((b) =>
+			b.textContent.includes('Métricas')
+		);
+		tab.click();
+		await esperar();
+
+		const valores = [...el.querySelectorAll('.kpi__value')].map((n) =>
+			n.textContent.trim()
+		);
+		expect(valores).toEqual(['10', '7', '2', '5', '3']);
+		expect(el.querySelector('svg.chart--bars')).not.toBeNull();
+		expect(el.textContent).toContain('Ana');
+		expect(el.textContent).toContain('6 preguntas');
+	});
+
+	it('muestra el error y el botón Reintentar', async () => {
+		let intentos = 0;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => {
+				intentos += 1;
+				if (intentos === 1) throw new Error('sin red');
+				return respuesta({ items: [] });
+			})
+		);
+
+		const el = pintar(Bot);
+		await esperar();
+
+		expect(el.textContent).toContain('No se pudieron cargar las preguntas');
+		const boton = [...el.querySelectorAll('button')].find((b) =>
+			b.textContent.includes('Reintentar')
+		);
+		expect(boton).toBeDefined();
+		boton.click();
+		await esperar();
+		expect(el.textContent).toContain('Nada pendiente');
 	});
 });

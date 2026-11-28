@@ -1,0 +1,185 @@
+"""
+panel/api_bot_admin.py — Preguntas y métricas del bot de WhatsApp
+=================================================================
+Complemento de `panel/api_bot.py` (que solo expone los interruptores de
+Volt). Aquí vive la pantalla `/bot` del SPA:
+
+  GET  /api/panel/bot/preguntas?estado=sin_respuesta|todas&limite=50
+  POST /api/panel/bot/preguntas/{id}   ← {accion:"resolver"|"descartar",
+                                           respuesta?}
+  GET  /api/panel/bot/metricas?dias=7
+
+Las preguntas las escribe el bot en `HUB_BotPreguntas` (migración 0075); las
+métricas las guarda `wa_metricas.py` en `HUB_BotMetricas` (migración 0076).
+Este módulo solo lee y marca; no manda mensajes.
+
+Reglas (las mismas de `panel/api.py`):
+
+  * Sesión + permiso `AccesoConfiguracion` (lo valida `api._sesion`).
+  * El CSRF de todo POST ya lo comprueba `panel/api.py`.
+  * Errores `{"error": "texto para la persona"}` con su código HTTP.
+  * Nada de secretos: solo texto de preguntas y respuestas.
+"""
+import logging
+import urllib.parse
+
+from . import api as _api
+from . import db
+from .api import registrar
+
+log = logging.getLogger("panel.api.bot_admin")
+
+ESTADOS = ("sin_respuesta", "todas")
+ACCIONES = ("resolver", "descartar")
+LIMITE_DEFECTO = 50
+LIMITE_MAX = 200
+DIAS_DEFECTO = 7
+DIAS_MAX = 90
+MAX_RESPUESTA = 4000
+
+
+# ── datos (envoltorios para poder doblarlos en las pruebas) ──────────────────
+def _rows(query, params=()):
+    return db._rows(query, params)
+
+
+def _execute(query, params=()):
+    return db._execute(query, params)
+
+
+# ── utilidades ───────────────────────────────────────────────────────────────
+def _query(handler):
+    q = urllib.parse.urlsplit(getattr(handler, "path", "") or "").query
+    return {k: v[0] for k, v in urllib.parse.parse_qs(q).items() if v}
+
+
+def _entero(valor, defecto=0):
+    try:
+        return int(str(valor).strip())
+    except (TypeError, ValueError):
+        return defecto
+
+
+def _iso(valor):
+    return valor.isoformat(timespec="seconds") if hasattr(valor, "isoformat") else valor
+
+
+def _log(user, accion):
+    try:
+        db.log_activity((user or {}).get("email"), "Panel Workers", accion)
+    except Exception:
+        log.warning("no se pudo registrar en la bitacora: %s", accion)
+
+
+def _fila_pregunta(fila):
+    """Fila de HUB_BotPreguntas → forma del SPA (sin nada interno)."""
+    usuario = (fila.get("Usuario") or "").strip()
+    chat = (fila.get("ChatId") or "").strip()
+    return {
+        "id": fila.get("Id"),
+        "chat_id": chat,
+        "id_usuario": fila.get("IdUsuario"),
+        "usuario": usuario or chat or "Sin usuario",
+        "pregunta": (fila.get("Pregunta") or "").strip(),
+        "respuesta": (fila.get("Respuesta") or "").strip(),
+        "resuelta": bool(fila.get("Resuelta")),
+        "fecha": _iso(fila.get("Fecha")),
+        "modo": (fila.get("Modo") or "").strip(),
+    }
+
+
+# ── preguntas ────────────────────────────────────────────────────────────────
+def _preguntas(handler, params, cuerpo):
+    _user, error = _api._sesion(handler)
+    if error:
+        return error
+
+    q = _query(handler)
+    estado = (q.get("estado") or "sin_respuesta").strip().lower()
+    if estado not in ESTADOS:
+        return 400, {"error": "El estado debe ser 'sin_respuesta' o 'todas'."}
+
+    limite = _entero(q.get("limite"), LIMITE_DEFECTO)
+    limite = max(1, min(LIMITE_MAX, limite))
+
+    filtro = "" if estado == "todas" else "WHERE ISNULL(p.Resuelta, 0) = 0 "
+    try:
+        filas = _rows(
+            "SELECT TOP (%s) p.Id, p.ChatId, p.IdUsuario, p.Pregunta, "
+            "       p.Respuesta, p.Resuelta, p.Fecha, p.Modo, u.Nombre AS Usuario "
+            "FROM HUB_BotPreguntas p "
+            "LEFT JOIN HUB_Users u ON u.Id = p.IdUsuario "
+            f"{filtro}"
+            "ORDER BY p.Fecha DESC, p.Id DESC", (limite,))
+    except Exception as e:
+        log.warning("no se pudieron leer las preguntas del bot: %s", e)
+        return 500, {"error": "No se pudieron leer las preguntas del bot."}
+
+    items = [_fila_pregunta(f) for f in (filas or [])]
+    return 200, {"items": items, "total": len(items), "estado": estado,
+                 "limite": limite}
+
+
+def _accion(handler, params, cuerpo):
+    user, error = _api._sesion(handler)
+    if error:
+        return error
+
+    pregunta_id = _entero(params.get("id"))
+    if pregunta_id <= 0:
+        return 400, {"error": "La pregunta no es válida."}
+
+    cuerpo = cuerpo if isinstance(cuerpo, dict) else {}
+    accion = str(cuerpo.get("accion") or "").strip().lower()
+    if accion not in ACCIONES:
+        return 400, {"error": "La acción debe ser 'resolver' o 'descartar'."}
+
+    respuesta = str(cuerpo.get("respuesta") or "").strip()[:MAX_RESPUESTA]
+
+    try:
+        if respuesta:
+            filas = _execute(
+                "UPDATE HUB_BotPreguntas SET Resuelta = 1, Respuesta = %s "
+                "WHERE Id = %s", (respuesta, pregunta_id))
+        else:
+            filas = _execute(
+                "UPDATE HUB_BotPreguntas SET Resuelta = 1 WHERE Id = %s",
+                (pregunta_id,))
+    except Exception as e:
+        log.warning("no se pudo actualizar la pregunta %s: %s", pregunta_id, e)
+        return 500, {"error": "No se pudo actualizar la pregunta."}
+
+    if not filas:
+        return 404, {"error": "Esa pregunta ya no existe."}
+
+    _log(user, f"Bot de WhatsApp: pregunta {pregunta_id} {accion}")
+    return 200, {"ok": True, "id": pregunta_id, "accion": accion}
+
+
+# ── métricas ─────────────────────────────────────────────────────────────────
+def _metricas(handler, params, cuerpo):
+    _user, error = _api._sesion(handler)
+    if error:
+        return error
+
+    dias = _entero(_query(handler).get("dias"), DIAS_DEFECTO)
+    dias = max(1, min(DIAS_MAX, dias))
+
+    # Se importa por demanda, igual que los clientes de OpenWA: las pruebas
+    # doblan `wa_metricas.resumen` sin abrir SQL Server.
+    try:
+        from wa_metricas import resumen
+        datos = resumen(dias=dias)
+    except Exception as e:
+        log.warning("no se pudieron leer las métricas del bot: %s", e)
+        datos = {"preguntas": 0, "respondidas": 0, "escaladas": 0,
+                 "ia_ok": 0, "ia_error": 0, "por_dia": [], "por_usuario": []}
+
+    datos = dict(datos or {})
+    datos["dias"] = dias
+    return 200, datos
+
+
+registrar("GET", r"/api/panel/bot/preguntas", _preguntas)
+registrar("POST", r"/api/panel/bot/preguntas/(?P<id>\d+)", _accion)
+registrar("GET", r"/api/panel/bot/metricas", _metricas)
