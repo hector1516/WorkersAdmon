@@ -458,8 +458,16 @@ def _respuesta(datos):
     """
     try:
         import wa_acciones
+        import wa_bot
         usuario = wa_acciones.persona(datos.get("telefono"))
         if usuario:
+            # Otra consulta en medio de un ticket: se cancela la acción y el
+            # bot contesta lo nuevo. Sin esto, «busca el manual del PLC»
+            # terminaba como respuesta del folio o de la foto.
+            if wa_bot.pide_otra_consulta(datos.get("texto")):
+                wa_acciones.cancelar(datos["chat_id"])
+                return wa_bot.responder(datos["chat_id"], datos["telefono"],
+                                        datos["texto"]), "bot"
             adjunto = _adjunto(datos, usuario)
             respuesta = wa_acciones.atender(datos, persona=usuario,
                                             adjunto=adjunto)

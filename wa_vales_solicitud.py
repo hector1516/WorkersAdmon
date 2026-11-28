@@ -777,6 +777,26 @@ def _ejecutar(estado, usuario, datos, conn):
     return _cerrar(estado, PASO_HECHO, resultado, texto, datos, conn)
 
 
+def cancelar(chat_id, conn=None):
+    """
+    Cierra la acción en curso sin escribir en Field.
+
+    Se usa cuando la persona pide otra consulta («busca el manual del PLC») en
+    medio del flujo: la acción se cancela y el bot contesta lo nuevo. Devuelve
+    True si había una acción que cerrar.
+    """
+    try:
+        estado = _leer_estado(chat_id, conn)
+    except Exception as exc:
+        _log(f"no se pudo leer la acción para cancelarla: {exc}")
+        return False
+    if not estado:
+        return False
+    _cerrar(estado, PASO_CANCELADO, "interrumpido por otra consulta",
+            "", estado.get("datos") or {}, conn)
+    return True
+
+
 # ─── Entrada ─────────────────────────────────────────────────────────────────
 def atender(datos, persona=None, conn=None):
     """

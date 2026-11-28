@@ -1456,6 +1456,34 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     return texto_final
 
 
+FRASES_OTRA_CONSULTA = (
+    "busca correos", "busca el correo", "busca correo",
+    "correos de", "correo de", "bandeja de",
+)
+
+
+def pide_otra_consulta(texto):
+    """
+    True si el mensaje pide una consulta distinta a la acción en curso.
+
+    Sirve para que un ticket o un vale a medias no se trague «busca el manual
+    del PLC»: la acción se cancela y el bot contesta la consulta nueva. Solo
+    cuentan frases inequívocas; un nombre de cliente o un motivo no caen aquí.
+    """
+    norm = _normalizar(texto)
+    if not norm:
+        return False
+    if _contiene(norm, FRASES_ARCHIVO):
+        return True
+    if _es_presencia_global(norm) or _es_presencia_personal(norm):
+        return True
+    if _es_resumen_pendientes(norm):
+        return True
+    if _contiene(norm, FRASES_OTRA_CONSULTA):
+        return True
+    return False
+
+
 def _pide_vale(norm):
     """True si el mensaje pide levantar un vale (lo decide el módulo)."""
     try:
@@ -1474,6 +1502,9 @@ def _atender_solicitud_vale(chat_id, telefono, texto, persona, conn):
     """
     try:
         import wa_vales_solicitud
+        if pide_otra_consulta(texto):
+            wa_vales_solicitud.cancelar(chat_id, conn)
+            return None
         return wa_vales_solicitud.atender(
             {"chat_id": chat_id, "telefono": telefono, "texto": texto},
             persona=persona, conn=conn)

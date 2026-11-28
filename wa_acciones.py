@@ -637,6 +637,25 @@ def _ejecutar(estado, usuario, datos, conn):
 
 
 # ─── Entrada ─────────────────────────────────────────────────────────────────
+def cancelar(chat_id, conn=None):
+    """
+    Cierra la acción en curso sin escribir en Field.
+
+    La usa el webhook cuando la persona pide otra consulta en medio del flujo:
+    se cancela el ticket y el bot contesta lo nuevo. True si había acción.
+    """
+    try:
+        estado = _leer_estado(chat_id, conn)
+    except Exception as exc:
+        _log(f"no se pudo leer la acción para cancelarla: {exc}")
+        return False
+    if not estado:
+        return False
+    _cerrar(estado, PASO_CANCELADO, "interrumpido por otra consulta",
+            "", estado.get("datos") or {}, conn)
+    return True
+
+
 def atender(datos, persona=None, adjunto=None, conn=None):
     """
     Devuelve la respuesta de la acción, o None si no hay acción que atender.

@@ -298,6 +298,8 @@ class WebhookUsaLaAccion(unittest.TestCase):
             return self.respuesta_accion
 
         falso.atender = atender
+        falso.cancelar = lambda chat_id: self.llamadas.setdefault(
+            "cancelar", []).append(chat_id)
         adjuntos = types.ModuleType("wa_adjuntos")
 
         def recibir(datos, usuario):
@@ -313,6 +315,7 @@ class WebhookUsaLaAccion(unittest.TestCase):
             return "RESPUESTA BOT"
 
         bot.responder = responder
+        bot.pide_otra_consulta = lambda texto: False
         sys.modules.update({"wa_acciones": falso, "wa_adjuntos": adjuntos,
                             "wa_bot": bot})
 
@@ -344,6 +347,19 @@ class WebhookUsaLaAccion(unittest.TestCase):
         texto, origen = wa_webhook._respuesta(cuerpo)
         self.assertEqual(texto, "RESPUESTA BOT")
         self.assertEqual(origen, "bot")
+        self.assertEqual(self.llamadas["descargas"], [])
+
+    def test_otra_consulta_cancela_la_accion(self):
+        from panel import wa_webhook
+        sys.modules["wa_bot"].pide_otra_consulta = (
+            lambda texto: texto == "busca el manual del PLC")
+        cuerpo = {"chat_id": CHAT, "telefono": PERSONA["telefono"],
+                  "texto": "busca el manual del PLC", "tipo": "text"}
+        texto, origen = wa_webhook._respuesta(cuerpo)
+        self.assertEqual(texto, "RESPUESTA BOT")
+        self.assertEqual(origen, "bot")
+        self.assertEqual(self.llamadas["cancelar"], [CHAT])
+        self.assertEqual(self.llamadas["atender"], [])
         self.assertEqual(self.llamadas["descargas"], [])
 
     def test_desconocido_no_descarga_y_lo_atiende_el_bot(self):

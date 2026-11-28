@@ -222,6 +222,13 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertEqual(self.insertados, [])
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CANCELADO)
 
+    def test_cancelar_cierra_la_accion_sin_insertar(self):
+        self.atender("solicitar vale")
+        self.assertTrue(wa_vales_solicitud.cancelar(CHAT))
+        self.assertEqual(self.insertados, [])
+        self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CANCELADO)
+        self.assertFalse(wa_vales_solicitud.cancelar(CHAT))
+
     # ── lo que no se guarda ─────────────────────────────────────────────────
     def test_sin_vehiculo_asignado_explica_y_no_guarda(self):
         self.vehiculo = None
