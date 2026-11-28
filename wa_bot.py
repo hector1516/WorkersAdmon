@@ -1456,6 +1456,32 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     return texto_final
 
 
+def _pide_vale(norm):
+    """True si el mensaje pide levantar un vale (lo decide el módulo)."""
+    try:
+        import wa_vales_solicitud
+        return wa_vales_solicitud.pide(norm)
+    except Exception:
+        return False
+
+
+def _atender_solicitud_vale(chat_id, telefono, texto, persona, conn):
+    """
+    Da un turno a la solicitud de vale por WhatsApp.
+
+    Devuelve el texto de la acción o None si no hay nada que atender. Un
+    fallo del módulo no puede tumbar el bot: se registra y se sigue.
+    """
+    try:
+        import wa_vales_solicitud
+        return wa_vales_solicitud.atender(
+            {"chat_id": chat_id, "telefono": telefono, "texto": texto},
+            persona=persona, conn=conn)
+    except Exception as exc:
+        print(f"[wa_bot] la solicitud de vale fallo y se ignora: {exc}")
+        return None
+
+
 def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     """
     Motor de reglas: decide QUE contestar. Sin IA.
@@ -1507,6 +1533,16 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         if respuesta:
             return respuesta
         return _respuesta_canalizar(kb, tema or "default")
+
+    # Solicitud de un vale de gasolina: escribe en HUB_SolicitudVales igual
+    # que Field (`wa_vales_solicitud`). Va antes de la lectura del odometro
+    # porque, mientras el flujo pide el monto, "500" son pesos y no
+    # kilometros. Con `kb` inyectado y sin conexion solo se atiende cuando el
+    # mensaje pide la solicitud: las pruebas del motor no abren la base.
+    if persona and (kb_propia or conn is not None or _pide_vale(norm)):
+        vale = _atender_solicitud_vale(chat_id, telefono, crudo, persona, conn)
+        if vale:
+            return vale
 
     # Un numero solo es la lectura del odometro de un usuario registrado. Va
     # antes que el menu: escribir "179679" no es pedir informacion.

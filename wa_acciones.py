@@ -281,11 +281,14 @@ def _leer_estado(chat_id, conn=None):
     """
     conexion = conn if conn is not None else _conexion()
     with conexion.cursor(as_dict=True) as cur:
+        # Se filtra por `Accion`: la tabla es compartida con la solicitud de
+        # vales (`wa_vales_solicitud`) y sin el filtro un chat a medias de una
+        # acción se leería como si fuera de la otra.
         cur.execute(
             "SELECT TOP 1 Id, ChatId, IdUsuario, Paso, Datos "
-            "FROM HUB_BotAcciones WHERE ChatId = %s "
+            "FROM HUB_BotAcciones WHERE ChatId = %s AND Accion = %s "
             f"AND Actualizado >= DATEADD(HOUR, -{int(VIGENCIA_HORAS)}, GETDATE()) "
-            "ORDER BY Id DESC", (chat_id,))
+            "ORDER BY Id DESC", (chat_id, ACCION))
         fila = cur.fetchone()
     if not fila:
         return None
