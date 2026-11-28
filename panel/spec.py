@@ -102,6 +102,11 @@ WORKERS_SPEC = {
         _f("WA_FIRMADOS_DRY_RUN", "Modo ensayo", "bool", "env", default=False,
            ayuda="Con ON arma el texto y el PDF y los deja en el log, pero no "
                  "envía al grupo ni mueve el cursor."),
+        _f("WA_FIRMADOS_AVISO_TECNICOS", "Avisar al técnico", "bool", "env",
+           default=True,
+           ayuda="Con ON manda al técnico (y a quien participó) un mensaje "
+                 "personal sin PDF, con el folio y el enlace al reporte en "
+                 "Field. El PDF sigue yendo solo al grupo Servicios."),
         _f("whatsapp_grupo_servicios", "Grupo de WhatsApp", "text", "hub_config",
            clave="whatsapp_grupo_servicios",
            ayuda="Id del grupo «Servicios» (@g.us). Se copia de Notificaciones → "

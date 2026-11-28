@@ -209,6 +209,14 @@ class QueSePule(RedaccionBase):
             f"- Vale {i}: 500.00" for i in range(1, 6))
         self.assertFalse(wa_redaccion.se_pule(texto))
 
+    def test_no_pule_lista_numerada_de_archivos(self):
+        texto = ("Encontré esto en el repositorio:\n"
+                 "1. SLC RED DH+ CIPMONT.zip · Shared/Pepsi · 12 nov\n"
+                 "2. VERISIONES 1.txt · Shared/.sync · 12 nov\n"
+                 "3. TEST.RSS · Shared/.sync · 12 nov\n"
+                 "Ver en Field: https://field.ecc-sa.com.mx/repositorio?buscar=plc")
+        self.assertFalse(wa_redaccion.se_pule(texto))
+
     def test_no_pule_mas_de_600_caracteres(self):
         self.assertFalse(wa_redaccion.se_pule("a" * 601))
 

@@ -45,9 +45,13 @@ CICLO_SEG = max(30, int(os.environ.get('WA_FIRMADOS_CICLO_SEG') or 120))
 LOTE = max(1, min(20, int(os.environ.get('WA_FIRMADOS_LOTE') or 5)))
 DRY_RUN = (os.environ.get('WA_FIRMADOS_DRY_RUN') or '').strip().lower() in (
     '1', 'true', 'si', 'sí', 'yes', 'on')
+# Aviso personal al técnico, sin PDF y con enlace a Field. Se apaga con 0.
+AVISO_TECNICOS = (os.environ.get('WA_FIRMADOS_AVISO_TECNICOS') or '1').strip().lower() not in (
+    '0', 'false', 'no', 'off')
 
 CLAVE_CURSOR = 'wa_firmados_ultimo_id'
 CLAVE_GRUPO = 'whatsapp_grupo_servicios'
+FIELD_URL = 'https://field.ecc-sa.com.mx'
 
 
 
@@ -144,7 +148,7 @@ def texto_reporte(datos):
     """
     fecha = ' '.join(p for p in (datos.get('FechaFirma'), datos.get('HoraFirma')) if p)
     lineas = [
-        '📄 *Reporte firmado*',
+        '*Reporte firmado*',
         f"Folio: {datos.get('Folio') or '—'}",
         f"Cliente: {datos.get('Cliente') or '—'}",
         f"Ingeniero: {datos.get('Tecnicos') or '—'}",
@@ -157,7 +161,7 @@ def texto_reporte(datos):
 
 def _mandar(fila, grupo):
     """
-    Manda un reporte al grupo. Devuelve `(ok, detalle)`.
+    Manda un reporte al grupo. Devuelve `(ok, detalle, datos)`.
 
     Va en un solo mensaje (documento con caption): si el envío falla no queda
     medio aviso en el chat y el cursor puede quedarse sin duplicar nada.
@@ -170,8 +174,67 @@ def _mandar(fila, grupo):
     texto = texto_reporte(datos)
     if not pdf:
         print(f"  [{WORKER}] {fila.get('Folio')}: sin PDF legible, se manda solo el texto")
-        return ow.enviar_texto(grupo, texto)
-    return ow.enviar_documento(grupo, pdf, nombre, caption=texto)
+        ok, detalle = ow.enviar_texto(grupo, texto)
+        return ok, detalle, datos
+    ok, detalle = ow.enviar_documento(grupo, pdf, nombre, caption=texto)
+    return ok, detalle, datos
+
+
+def _tecnicos(id_reporte):
+    """
+    Teléfonos con WhatsApp de los técnicos del reporte.
+
+    El reporte no guarda un `IdUsuario` de creador; los involucrados están en
+    `ReportesServicioTecnicos`, la misma tabla que usa Field para el push.
+    """
+    try:
+        with db.get_connection() as conn:
+            with conn.cursor(as_dict=True) as cur:
+                cur.execute("""
+                    SELECT DISTINCT u.Nombre, w.Telefono
+                    FROM ReportesServicioTecnicos rt
+                    JOIN HUB_UsuariosWhatsapp w
+                      ON w.IdUsuario = rt.IdUsuario AND w.Activo = 1
+                    JOIN HUB_Users u ON u.Id = rt.IdUsuario
+                    WHERE rt.IdReporte = %s
+                """, (int(id_reporte),))
+                return cur.fetchall() or []
+    except Exception as e:
+        print(f"  [{WORKER}] no se pudieron leer los técnicos de {id_reporte}: {e}")
+        return []
+
+
+def texto_tecnico(nombre, datos, id_reporte):
+    """Aviso personal, sin PDF: el reporte ya se fue al grupo."""
+    return '\n'.join([
+        f"Ingeniero {nombre}: el reporte {datos.get('Folio') or '—'} "
+        f"de {datos.get('Cliente') or '—'} ya quedó firmado.",
+        f"Ábrelo en Field: {FIELD_URL}/reportes/{int(id_reporte)}",
+    ])
+
+
+def _avisar_tecnicos(fila, datos):
+    """
+    Manda el enlace al reporte a cada técnico con WhatsApp registrado.
+
+    Es aviso personal, no la entrega del PDF: eso sigue siendo solo del grupo.
+    Un fallo aquí no detiene el ciclo ni repite el reporte al grupo.
+    """
+    if not AVISO_TECNICOS:
+        return 0
+    enviados = 0
+    for tecnico in _tecnicos(fila.get('IdReporte')):
+        telefono = ow.normalizar_chat_id(tecnico.get('Telefono'))
+        nombre = str(tecnico.get('Nombre') or '').split(' ')[0].strip()
+        if not telefono or not nombre:
+            continue
+        texto = texto_tecnico(nombre, datos, fila.get('IdReporte'))
+        ok, detalle = ow.enviar_texto(telefono, texto)
+        if ok:
+            enviados += 1
+        else:
+            print(f"  [{WORKER}] aviso a {nombre} falló: {detalle}")
+    return enviados
 
 
 def procesar_ciclo():
@@ -213,7 +276,7 @@ def procesar_ciclo():
             print('    ' + texto.replace('\n', '\n    '))
             continue
 
-        ok, detalle = _mandar(fila, grupo)
+        ok, detalle, datos = _mandar(fila, grupo)
         if not ok:
             print(f"  [FALLA] {fila.get('Folio')} ({id_reporte}): {detalle}")
             return enviados, (f"{enviados} enviado(s); {fila.get('Folio')} falló: "
@@ -223,6 +286,9 @@ def procesar_ciclo():
             # ciclo repite este reporte. Se corta aquí para no encadenar envíos.
             return enviados, (f"{fila.get('Folio')} enviado pero el cursor no se "
                               f"guardó; se corta el ciclo para no duplicar")
+        # El enlace al técnico va después del cursor: si algo falla, no se
+        # duplica el aviso personal en el ciclo siguiente.
+        _avisar_tecnicos(fila, datos)
         enviados += 1
         ultimo_id = id_reporte
         print(f"  [OK] {fila.get('Folio')} ({id_reporte}) -> {grupo}")

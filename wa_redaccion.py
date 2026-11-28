@@ -177,7 +177,13 @@ def se_pule(texto):
         return False
     renglones = [r.strip() for r in texto.splitlines() if r.strip()]
     lista = sum(1 for r in renglones if r.startswith(("-", "•", "*")))
-    return lista < MAX_RENGLONES_LISTA
+    # Las listas numeradas («1. archivo · ruta · fecha») también se mandan
+    # tal cual: la IA no debe reescribir una ruta ni un nombre de archivo.
+    numerada = sum(1 for r in renglones if re.match(r"^\d+[.)]\s", r))
+    if lista + numerada >= MAX_RENGLONES_LISTA:
+        return False
+    # Cuatro renglones ya es una respuesta con estructura (resultados, pasos).
+    return len(renglones) < 4
 
 
 # ─── Validacion de datos ─────────────────────────────────────────────────────
