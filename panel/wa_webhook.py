@@ -476,8 +476,21 @@ def _respuesta(datos):
     except Exception as exc:
         print(f"[wa_webhook] la accion fallo y se ignora: {exc}")
     import wa_bot
-    return wa_bot.responder(datos["chat_id"], datos["telefono"],
-                            datos["texto"]), "bot"
+    texto = wa_bot.responder(datos["chat_id"], datos["telefono"],
+                             datos["texto"])
+    # La solicitud de vale corre dentro de las reglas, pero es una acción: su
+    # pregunta se puede repetir y no debe caer en el anti-spam de "misma
+    # respuesta hoy". Sin esto, el primer «solicitar vale» del día salía, pero
+    # el segundo se quedaba sin respuesta.
+    origen = "bot"
+    try:
+        import wa_vales_solicitud
+        if (wa_vales_solicitud.pide(datos.get("texto"))
+                or wa_vales_solicitud.en_curso(datos["chat_id"])):
+            origen = "accion"
+    except Exception:
+        pass
+    return texto, origen
 
 
 def _contestarbot(datos):

@@ -962,6 +962,21 @@ def _ejecutar(estado, usuario, datos, conn):
     return _cerrar(estado, PASO_HECHO, resultado, texto, datos, conn)
 
 
+def en_curso(chat_id, conn=None):
+    """True si el chat tiene una solicitud de vale a medias."""
+    if conn is None:
+        try:
+            import config_db
+            if not str((config_db.load_db_config() or {}).get("password") or "").strip():
+                return False
+        except Exception:
+            return False
+    try:
+        return bool(_leer_estado(chat_id, conn))
+    except Exception:
+        return False
+
+
 def cancelar(chat_id, conn=None):
     """
     Cierra la acción en curso sin escribir en Field.
