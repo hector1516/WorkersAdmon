@@ -454,18 +454,19 @@ def _placa(id_automovil, conn=None):
 
 def _insertar(datos, id_usuario, placa, conn):
     """INSERT de Field + commit. Devuelve el Id nuevo."""
-    cur = conn.cursor()
+    conexion = conn if conn is not None else _conexion()
+    cur = conexion.cursor()
     try:
         cur.execute(SQL_INSERT, (
             id_usuario, datos["vehiculo"]["id"], datos["cliente"]["id"],
             placa, datos["descripcion"], "", None))
         fila = cur.fetchone()
         nuevo = fila[0] if fila else None
-        conn.commit()
+        conexion.commit()
         return int(nuevo)
     except Exception:
         try:
-            conn.rollback()
+            conexion.rollback()
         except Exception:
             pass
         raise
@@ -483,9 +484,10 @@ def _evaluar_criterios(conn, id_usuario, id_automovil):
     Devuelve `(aprobado, motivos)`. Un fallo de lectura se trata como "no
     aprobado": la solicitud queda PENDIENTE para que la revise una persona.
     """
+    conexion = conn if conn is not None else _conexion()
     motivos = []
     try:
-        with conn.cursor(as_dict=True) as cur:
+        with conexion.cursor(as_dict=True) as cur:
             cur.execute(
                 "SELECT TOP 1 FechaAprobado FROM HUB_SolicitudVales "
                 "WHERE IdSolicitante = %s AND Estatus = 'GENERADO' "
@@ -533,9 +535,10 @@ def _evaluar_criterios(conn, id_usuario, id_automovil):
 
 def _aprobar(conn, vale_id, id_usuario):
     """Marca la solicitud como APROBADA, igual que Field."""
-    with conn.cursor() as cur:
+    conexion = conn if conn is not None else _conexion()
+    with conexion.cursor() as cur:
         cur.execute(SQL_APROBAR, (id_usuario, int(vale_id)))
-        conn.commit()
+        conexion.commit()
 
 
 def _avisar(usuario, datos):
