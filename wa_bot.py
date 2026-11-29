@@ -1845,6 +1845,13 @@ def _pide_menu(norm):
     return any(frase in norm for frase in FRASES_MENU)
 
 
+def _respuesta_menu_expirado(nombre):
+    quien = f", {nombre}" if nombre else ""
+    return (f"Ups{quien}. Tardaste más de 10 minutos y mi memoria del menú ya "
+            "se borró. Dura lo mismo que el café de la oficina: menos de lo "
+            "que promete. Escribe «menú» otra vez y finge que nunca pasó.")
+
+
 def _respuesta_cortesia(nombre):
     quien = f", {nombre}" if nombre else ""
     return (f"Con gusto{quien}. Si necesitas otra cosa, aquí andamos.")
@@ -1970,6 +1977,11 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     elegido = wa_menu.tomar(chat_id, crudo)
     if elegido:
         ambito, numero = elegido
+        if ambito == "expirado":
+            if persona:
+                return _respuesta_menu_expirado(nombre)
+            return ("Se me acabó la memoria del menú. Escribe «menú» otra vez "
+                    "y seguimos.")
         if ambito == "interno" and persona:
             frase = MENU_ACCIONES.get(numero)
             if frase:

@@ -18,6 +18,9 @@ import threading
 import time
 
 VIGENCIA_SEG = 600
+# Después de que vence, si la persona todavía contesta con un número, se le
+# avisa que el menú caducó. Pasada esta gracia, el número vuelve a su cauce.
+GRACIA_SEG = 3600
 MAX_INTERNO = 9
 MAX_PUBLICO = 5
 
@@ -34,21 +37,12 @@ def marcar(chat_id, ambito):
         _estado[chat_id] = (str(ambito or "publico"), time.monotonic())
 
 
-def _vigente(chat_id, ahora):
-    dato = _estado.get(chat_id)
-    if not dato:
-        return None
-    ambito, momento = dato
-    if ahora - momento > VIGENCIA_SEG:
-        _estado.pop(chat_id, None)
-        return None
-    return ambito
-
-
 def tomar(chat_id, texto):
     """
     Devuelve `(ambito, numero)` si el texto es un número válido del menú
-    mostrado. Consume la selección. Si no, devuelve None.
+    mostrado. Consume la selección. Si el menú ya venció pero la persona
+    contesta un número, devuelve `("expirado", numero)` para avisarle. Si no,
+    devuelve None.
     """
     chat_id = str(chat_id or "").strip()
     if not chat_id:
@@ -58,14 +52,22 @@ def tomar(chat_id, texto):
         return None
     numero = int(coincide.group(1))
     with _lock:
-        ambito = _vigente(chat_id, time.monotonic())
-        if not ambito:
+        dato = _estado.get(chat_id)
+        if not dato:
             return None
+        ambito, momento = dato
+        edad = time.monotonic() - momento
         tope = MAX_INTERNO if ambito == "interno" else MAX_PUBLICO
-        if not 1 <= numero <= tope:
-            return None
+        valido = 1 <= numero <= tope
+        if edad <= VIGENCIA_SEG:
+            if not valido:
+                return None
+            _estado.pop(chat_id, None)
+            return ambito, numero
         _estado.pop(chat_id, None)
-        return ambito, numero
+        if valido and edad <= VIGENCIA_SEG + GRACIA_SEG:
+            return "expirado", numero
+        return None
 
 
 def limpiar(chat_id=None):

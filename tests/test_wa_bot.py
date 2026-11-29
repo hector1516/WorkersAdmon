@@ -129,6 +129,17 @@ class BotWa(unittest.TestCase):
         self.assertIn("3. Mis reportes", r)
         self.assertIn("9. Oficina", r)
 
+    def test_numero_tarde_avisa_que_el_menu_caduco(self):
+        original = wa_menu.VIGENCIA_SEG
+        wa_menu.VIGENCIA_SEG = -1
+        try:
+            self.responder("menú", telefono=REGISTRADO)
+            r = self.responder("1", telefono=REGISTRADO)
+        finally:
+            wa_menu.VIGENCIA_SEG = original
+        self.assertIn("memoria", r.lower())
+        self.assertIn("menú", r.lower())
+
     def test_numero_del_menu_interno_muestra_la_seccion(self):
         self.responder("menú", telefono=REGISTRADO)
         r = self.responder("5", telefono=REGISTRADO)
