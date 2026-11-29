@@ -98,6 +98,8 @@ CLAVES_CONFIG = (
     "wa_rec_resumen",
     "wa_rec_max_dia",
     "govale_recordatorio_dias_max",
+    "wa_rec_reporte",
+    "wa_rec_reporte_dias",
 )
 
 DEFAULTS = {
@@ -109,6 +111,8 @@ DEFAULTS = {
     "resumen": True,
     "max_dia": 3,
     "vale_dias_max": 15,
+    "reporte": True,
+    "reporte_dias": 3,
 }
 
 # A dónde se sube el comprobante. Es la misma página de Field que usa la app.
@@ -119,7 +123,7 @@ ENLACE_VALES = "https://field.ecc-sa.com.mx/vales"
 
 SQL_CONFIG = (
     "SELECT Clave, CAST(Valor AS VARCHAR(200)) FROM HUB_Config "
-    "WHERE Clave IN (%s, %s, %s, %s, %s, %s, %s, %s)"
+    "WHERE Clave IN (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 SQL_CONTEO_DIA = (
@@ -217,6 +221,20 @@ SQL_RESUMEN_REPORTES = (
     "JOIN ReportesServicioTecnicos t ON t.IdReporte = r.IdReporte "
     "WHERE t.IdUsuario = %s AND ISNULL(r.Eliminado, 0) = 0 "
     "  AND r.Fecha >= %s AND r.Fecha < %s"
+)
+
+SQL_REPORTES_SIN_FIRMA = (
+    "SELECT r.IdReporte, r.Folio, r.Cliente, r.Tecnico, r.Fecha, "
+    "       DATEDIFF(DAY, r.Fecha, GETDATE()) AS Dias, "
+    "       u.Id, w.Telefono "
+    "FROM ReportesServicio r "
+    "JOIN HUB_Users u "
+    "  ON LTRIM(RTRIM(u.Nombre)) = LTRIM(RTRIM(r.Tecnico)) AND u.Activo = 1 "
+    "JOIN HUB_UsuariosWhatsapp w ON w.IdUsuario = u.Id AND w.Activo = 1 "
+    "WHERE (r.FirmaConformidad IS NULL OR DATALENGTH(r.FirmaConformidad) = 0) "
+    "  AND ISNULL(r.Eliminado, 0) = 0 "
+    "  AND DATEDIFF(DAY, r.Fecha, GETDATE()) >= %s "
+    "ORDER BY r.Fecha ASC, r.IdReporte ASC"
 )
 
 
@@ -346,6 +364,10 @@ def leer_config(conn):
         "max_dia": _ent(valores.get("wa_rec_max_dia"), DEFAULTS["max_dia"]),
         "vale_dias_max": _ent(valores.get("govale_recordatorio_dias_max"),
                               DEFAULTS["vale_dias_max"]),
+        "reporte": _flag(valores.get("wa_rec_reporte"),
+                         DEFAULTS["reporte"]),
+        "reporte_dias": _ent(valores.get("wa_rec_reporte_dias"),
+                             DEFAULTS["reporte_dias"]),
     }
 
 
@@ -608,6 +630,37 @@ def _candidatos_vales_individual(conn, cfg, ahora):
     return salida
 
 
+def _candidatos_reportes(conn, cfg, ahora):
+    """Un recordatorio por reporte sin firma, al técnico que lo hizo."""
+    if not cfg.get("reporte", True):
+        return []
+    salida = []
+    for fila in _filas(conn, SQL_REPORTES_SIN_FIRMA,
+                       (cfg.get("reporte_dias", 3),)):
+        try:
+            id_reporte, usuario_id = int(fila[0]), int(fila[6])
+        except (TypeError, ValueError, IndexError):
+            continue
+        folio = str(fila[1] or f"RS-{id_reporte:05d}").strip()
+        cliente = str(fila[2] or "").strip()
+        telefono = str(fila[7] or "").strip()
+        dias = int(fila[5] or 0)
+        if not telefono:
+            continue
+        texto = (f"El reporte {folio} de {cliente or 'un cliente'} lleva "
+                 f"{dias} día(s) sin firma. Comparte la liga con el cliente: "
+                 f"https://field.ecc-sa.com.mx/reportes/{id_reporte}")
+        salida.append({
+            "tipo": "REPORTE",
+            "clave": f"r{id_reporte}",
+            "usuario_id": usuario_id,
+            "telefono": telefono,
+            "texto": texto,
+            "motivo": f"reporte {folio} sin firma",
+        })
+    return salida
+
+
 def _candidatos_resumen(conn, ahora):
     """
     Resumen del lunes: un mensaje por usuario con WhatsApp que tenga datos.
@@ -739,6 +792,7 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
             candidatos += _candidatos_vales_individual(conn, cfg, ahora)
         else:
             candidatos += _candidatos_vales(conn, cfg, ahora)
+        candidatos += _candidatos_reportes(conn, cfg, ahora)
         if cfg["resumen"] and es_resumen(ahora):
             candidatos += _candidatos_resumen(conn, ahora)
 

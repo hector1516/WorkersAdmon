@@ -178,6 +178,14 @@ WORKERS_SPEC = {
            ayuda="Con Sí se manda un mensaje por cada vale pendiente, con "
                  "folio, monto, fecha y el enlace a Field, en lugar del "
                  "resumen agrupado. Sigue siendo uno por vale y por día."),
+        _f("wa_rec_reporte", "Recordar reportes sin firma", "bool", "hub_config",
+           clave="wa_rec_reporte", default="1",
+           ayuda="Con Sí avisa al técnico de los reportes que llevan días sin "
+                 "firma, con el enlace para compartir la liga al cliente."),
+        _f("wa_rec_reporte_dias", "Días para recordar el reporte", "number",
+           "hub_config", clave="wa_rec_reporte_dias", default=3, min=1,
+           max=60, unidad="días",
+           ayuda="Antigüedad mínima del reporte para empezar a recordar."),
         _f("govale_recordatorio_dias_max", "Días máximos del vale",
            "number", "hub_config", clave="govale_recordatorio_dias_max",
            default=15, min=1, max=365, unidad="días",

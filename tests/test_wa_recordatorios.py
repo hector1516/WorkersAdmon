@@ -119,6 +119,9 @@ class CursorFalso:
                           if activo and telefono]
 
         elif "FROM REPORTESSERVICIO R" in q:
+            if "FIRMACONFORMIDAD" in q:
+                self.todas = []
+                return
             uid, ini, fin = p
             n = sum(1 for r in b.reportes
                     if r[0] == uid and not r[2] and ini <= r[1] < fin)
