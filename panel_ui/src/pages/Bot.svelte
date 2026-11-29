@@ -17,6 +17,7 @@
 	const AREAS = [
 		{ id: 'preguntas', label: 'Preguntas', icono: 'chat' },
 		{ id: 'metricas', label: 'Métricas', icono: 'activity' },
+		{ id: 'asistencia', label: 'Asistencia', icono: 'clock' },
 		{ id: 'clientes', label: 'Clientes', icono: 'users' }
 	];
 
@@ -37,6 +38,16 @@
 	let errorMetricas = $state('');
 	let archivos = $state(null);
 
+	// Asistencia: el bot deja aquí las justificaciones que la gente pide por
+	// WhatsApp. Solo un administrador las aprueba o rechaza, y la asistencia
+	// ya calculada no se modifica.
+	let justificaciones = $state([]);
+	let resumenJust = $state({});
+	let notasJust = $state({});
+	let cargandoJust = $state(false);
+	let errorJust = $state('');
+	let ocupadoJust = $state(0);
+
 	// Clientes: el bot identifica a quien escribe por su teléfono. La lista es
 	// corta y se administra a mano: alta por teléfono y eliminación.
 	let clientes = $state([]);
@@ -45,6 +56,23 @@
 	let guardandoCliente = $state(false);
 	let quitandoCliente = $state('');
 	let nuevo = $state({ id_cliente: '', telefono: '', contacto: '' });
+
+	const TIPOS = { RETARDO: 'Retardo', FALTA: 'Falta' };
+
+	function tipoTexto(tipo) {
+		return TIPOS[String(tipo || '').toUpperCase()] || tipo || '';
+	}
+
+	function fechaDia(iso) {
+		if (!iso) return '';
+		const d = new Date(`${String(iso).slice(0, 10)}T12:00:00`);
+		if (Number.isNaN(d.getTime())) return String(iso);
+		return d.toLocaleDateString('es-MX', {
+			day: '2-digit',
+			month: '2-digit',
+			year: 'numeric'
+		});
+	}
 
 	function fechaCorta(iso) {
 		if (!iso) return '';
@@ -92,6 +120,50 @@
 		}
 		finally {
 			cargandoMetricas = false;
+		}
+	}
+
+	async function cargarJustificaciones() {
+		cargandoJust = true;
+		errorJust = '';
+		try {
+			const [lista, conteos] = await Promise.all([
+				get('/bot/justificaciones?estado=PENDIENTE'),
+				get('/bot/justificaciones/resumen')
+			]);
+			justificaciones = lista?.items || [];
+			resumenJust = conteos || {};
+			notasJust = Object.fromEntries(
+				justificaciones.map((j) => [j.id, j.nota || ''])
+			);
+		} catch (e) {
+			errorJust = e.message;
+			justificaciones = [];
+		} finally {
+			cargandoJust = false;
+		}
+	}
+
+	async function resolverJustificacion(j, estado) {
+		if (ocupadoJust) return;
+		ocupadoJust = j.id;
+		errorJust = '';
+		aviso = '';
+		try {
+			await post(`/bot/justificaciones/${j.id}`, {
+				estado,
+				nota: notasJust[j.id] || ''
+			});
+			delete notasJust[j.id];
+			aviso =
+				estado === 'APROBADA'
+					? 'Justificación aprobada.'
+					: 'Justificación rechazada.';
+			await cargarJustificaciones();
+		} catch (e) {
+			errorJust = e.message;
+		} finally {
+			ocupadoJust = 0;
 		}
 	}
 
@@ -151,6 +223,7 @@
 		area = id;
 		aviso = '';
 		if (id === 'metricas' && !metricas) cargarMetricas();
+		if (id === 'asistencia') cargarJustificaciones();
 		if (id === 'clientes') cargarClientes();
 	}
 
@@ -184,6 +257,7 @@
 
 	async function reintentar() {
 		if (area === 'metricas') await cargarMetricas();
+		else if (area === 'asistencia') await cargarJustificaciones();
 		else if (area === 'clientes') await cargarClientes();
 		else await cargar();
 	}
@@ -447,6 +521,106 @@
 				{/if}
 			</Card>
 		{/if}
+	{:else if area === 'asistencia'}
+		<Toast tipo="err" mensaje={errorJust} oncerrar={() => (errorJust = '')} />
+
+		{#if cargandoJust}
+			<Card titulo="Justificaciones" sub="Cargando las solicitudes pendientes…">
+				{#each [1, 2, 3] as n (n)}
+					<div class="bot__skel">
+						<Skeleton alto="18px" ancho="30%" />
+						<div class="skeleton-gap"></div>
+						<Skeleton alto="14px" lineas={2} />
+					</div>
+				{/each}
+			</Card>
+		{:else if errorJust && justificaciones.length === 0}
+			<Card>
+				<Empty
+					icono="alert"
+					titulo="No se pudieron cargar las justificaciones"
+					texto={errorJust}
+				>
+					<Button variant="primary" icono="refresh" onclick={reintentar}>
+						Reintentar
+					</Button>
+				</Empty>
+			</Card>
+		{:else}
+			<Card titulo="Resumen">
+				<div class="bot__resumen">
+					<Badge tone="warn">{resumenJust.pendientes ?? 0} pendientes</Badge>
+					<Badge tone="ok">{resumenJust.aprobadas ?? 0} aprobadas</Badge>
+					<Badge>{resumenJust.rechazadas ?? 0} rechazadas</Badge>
+				</div>
+			</Card>
+
+			<Card
+				titulo="Justificaciones por revisar"
+				sub={plural(
+					justificaciones.length,
+					'solicitud pedida por WhatsApp',
+					'solicitudes pedidas por WhatsApp'
+				)}
+			>
+				{#if justificaciones.length === 0}
+					<Empty
+						icono="check"
+						titulo="Nada por revisar"
+						texto="No hay justificaciones de asistencia esperando una decisión."
+					/>
+				{:else}
+					<div class="bot__scroll">
+						{#each justificaciones as j (j.id)}
+							<article class="bot__q">
+								<header class="bot__qh">
+									<div class="bot__quien">
+										<strong>{j.usuario}</strong>
+										<span class="hint">
+											{fechaDia(j.fecha)} · {tipoTexto(j.tipo)}
+											{j.creado ? ` · pedida ${fechaCorta(j.creado)}` : ''}
+										</span>
+									</div>
+									<Badge tone="warn">Pendiente</Badge>
+								</header>
+
+								<p class="bot__texto">{j.motivo}</p>
+
+								<label class="bot__label" for={`nota-${j.id}`}>
+									Nota de la decisión (opcional)
+								</label>
+								<textarea
+									class="textarea"
+									id={`nota-${j.id}`}
+									rows="2"
+									placeholder="Se guarda con la justificación"
+									bind:value={notasJust[j.id]}
+								></textarea>
+
+								<div class="bot__acciones">
+									<Button
+										variant="primary"
+										icono="check"
+										disabled={ocupadoJust === j.id}
+										onclick={() => resolverJustificacion(j, 'APROBADA')}
+									>
+										Aprobar
+									</Button>
+									<Button
+										variant="quiet"
+										icono="x"
+										disabled={ocupadoJust === j.id}
+										onclick={() => resolverJustificacion(j, 'RECHAZADA')}
+									>
+										Rechazar
+									</Button>
+								</div>
+							</article>
+						{/each}
+					</div>
+				{/if}
+			</Card>
+		{/if}
 	{:else}
 		<Toast tipo="err" mensaje={errorClientes} oncerrar={() => (errorClientes = '')} />
 
@@ -574,6 +748,12 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
+	}
+	.bot__resumen {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
 	}
 	.bot__skel {
 		padding: 10px 0;

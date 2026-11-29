@@ -35,6 +35,9 @@ JSON y sirve el `dist/`.
 | GET | `/api/panel/bot/preguntas?estado=&limite=` | preguntas sin resolver o todas |
 | POST | `/api/panel/bot/preguntas/{id}` | `{accion:"resolver"\|"descartar", respuesta?}` |
 | GET | `/api/panel/bot/metricas?dias=` | resumen de preguntas, respuestas e IA |
+| GET | `/api/panel/bot/justificaciones?estado=&limite=` | justificaciones de asistencia por estado |
+| POST | `/api/panel/bot/justificaciones/{id}` | `{estado:"APROBADA"\|"RECHAZADA", nota?}` |
+| GET | `/api/panel/bot/justificaciones/resumen` | conteos por estado |
 | GET | `/api/panel/apps` | catálogo + valores |
 | POST | `/api/panel/apps` | `accion: save|edit|del|add|clasificar` |
 | GET | `/api/panel/avisos` | avisos y contexto |
@@ -70,6 +73,12 @@ JSON y sirve el `dist/`.
 // bot de WhatsApp (Volt)
 {"sarcasmo":true,"roast_grupo":true,"volt":true,"volt_cada":12,
  "ia":false,"asistencia":true}
+
+// justificaciones de asistencia (bandeja del administrador)
+{"items":[{"id":5,"usuario":"Ana","fecha":"2026-11-27","tipo":"RETARDO",
+  "motivo":"Se me fue el camión","estado":"PENDIENTE","origen":"WHATSAPP",
+  "creado":"2026-11-27T10:00:00","resuelto":null,"aprobador":"","nota":""}],
+ "total":1,"estado":"PENDIENTE","limite":100}
 ```
 
 ## SPA
