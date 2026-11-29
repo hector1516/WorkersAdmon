@@ -492,7 +492,7 @@ def _avisar_vale_generado(sol, folio_oxxogas):
                 "(App, Tipo, IdUsuario, Estado, EsResumen, Titulo, Mensaje, Url, Creado) "
                 "VALUES (%s, %s, %s, 'PENDIENTE', 0, %s, %s, %s, GETDATE())",
                 ('field', 'VALE_GENERADO', int(id_usuario),
-                 '⛽ Tu vale de gasolina está listo',
+                 'Tu vale de gasolina está listo',
                  (f"{descripcion or 'Vale de gasolina'} · folio {folio_oxxogas}. "
                   f"Ya puedes pagarlo en OxxoGas con el QR.").strip()[:1000],
                  '/vales'),
@@ -507,7 +507,47 @@ def _avisar_vale_generado(sol, folio_oxxogas):
         raise
     print(f"[govale] aviso encolado para el usuario {id_usuario}"
           f"{' (' + quien + ')' if quien else ''}", flush=True)
+    _avisar_whatsapp_vale(sol, folio_oxxogas, conn)
     return True
+
+
+def _avisar_whatsapp_vale(sol, folio, conn=None):
+    """
+    Avisa por WhatsApp al solicitante que su vale ya se puede usar.
+
+    Es un extra del aviso push: si el usuario no tiene WhatsApp registrado o
+    el canal está apagado, no pasa nada y el push sigue su camino.
+    """
+    try:
+        import canales
+        if not canales.activo('whatsapp'):
+            return False
+        conexion = conn
+        if conexion is None:
+            import eccsa_db as db
+            conexion = db.get_connection()
+        with conexion.cursor(as_dict=True) as cur:
+            cur.execute(
+                "SELECT TOP 1 Telefono FROM HUB_UsuariosWhatsapp "
+                "WHERE IdUsuario = %s AND Activo = 1", (int(sol.get('IDSOLICITANTE')),))
+            fila = cur.fetchone()
+        telefono = str((fila or {}).get('Telefono') or '').strip()
+        if not telefono:
+            return False
+        from openwa_client import enviar_texto, normalizar_chat_id
+        descripcion = (sol.get('DESCRIPCION') or '').strip() or 'gasolina'
+        texto = (f"¡Listo! Tu vale {folio} para {descripcion} ya se puede usar "
+                 "en OxxoGas.\n"
+                 "Abre Field para ver el QR: https://field.ecc-sa.com.mx/vales")
+        ok, detalle = enviar_texto(normalizar_chat_id(telefono), texto)
+        if ok:
+            print(f"[govale] WhatsApp del vale {folio} enviado", flush=True)
+        else:
+            print(f"[govale] no se pudo avisar por WhatsApp: {detalle}", flush=True)
+        return ok
+    except Exception as exc:
+        print(f"[govale] WhatsApp del vale {folio} falló: {exc}", flush=True)
+        return False
 
 
 def _llenar_campo(page, etiquetas, valor, max_ancestros=4):

@@ -374,5 +374,71 @@ class RetryEnWorker(unittest.TestCase):
         self.assertEqual(revertidas, [28])
 
 
+class AvisoWhatsAppVale(unittest.TestCase):
+    """El aviso por WhatsApp no puede romper el push ni el worker."""
+
+    class _Cur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a, **k):
+            return None
+
+        def fetchone(self):
+            return {'Telefono': ' 528123211516 '}
+
+    class _Conn:
+        def cursor(self, as_dict=False):
+            return AvisoWhatsAppVale._Cur()
+
+    def _modulos(self, activo=True, enviados=None):
+        canales = types.ModuleType('canales')
+        canales.activo = lambda canal: activo
+        openwa = types.ModuleType('openwa_client')
+        openwa.normalizar_chat_id = lambda telefono: telefono + '@c.us'
+        openwa.enviar_texto = lambda chat, texto: (
+            enviados.append((chat, texto)) or (True, 'ok'))
+        return {'canales': canales, 'openwa_client': openwa}
+
+    def test_envia_al_solicitante(self):
+        enviados = []
+        viejos = {k: sys.modules.get(k) for k in ('canales', 'openwa_client')}
+        sys.modules.update(self._modulos(True, enviados))
+        try:
+            ok = ov._avisar_whatsapp_vale(
+                {'IDSOLICITANTE': 2, 'DESCRIPCION': 'HiPot'},
+                'VL-01065', conn=self._Conn())
+        finally:
+            for k, v in viejos.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertTrue(ok)
+        self.assertEqual(enviados[0][0], '528123211516@c.us')
+        self.assertIn('VL-01065', enviados[0][1])
+        self.assertIn('OxxoGas', enviados[0][1])
+        self.assertNotIn('worker', enviados[0][1])
+
+    def test_canal_apagado_no_manda(self):
+        enviados = []
+        viejos = {k: sys.modules.get(k) for k in ('canales', 'openwa_client')}
+        sys.modules.update(self._modulos(False, enviados))
+        try:
+            ok = ov._avisar_whatsapp_vale(
+                {'IDSOLICITANTE': 2}, 'VL-1', conn=self._Conn())
+        finally:
+            for k, v in viejos.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        self.assertFalse(ok)
+        self.assertEqual(enviados, [])
+
+
 if __name__ == '__main__':
     unittest.main()
