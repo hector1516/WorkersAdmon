@@ -1859,6 +1859,15 @@ def _pide_vale(norm):
         return False
 
 
+def _vale_en_curso(chat_id):
+    """True si el chat tiene una solicitud de vale a medias."""
+    try:
+        import wa_vales_solicitud
+        return wa_vales_solicitud.en_curso(chat_id)
+    except Exception:
+        return False
+
+
 def _atender_solicitud_vale(chat_id, telefono, texto, persona, conn):
     """
     Da un turno a la solicitud de vale por WhatsApp.
@@ -1950,7 +1959,8 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     # porque, mientras el flujo pide el monto, "500" son pesos y no
     # kilometros. Con `kb` inyectado y sin conexion solo se atiende cuando el
     # mensaje pide la solicitud: las pruebas del motor no abren la base.
-    if persona and (kb_propia or conn is not None or _pide_vale(norm)):
+    if persona and (kb_propia or conn is not None or _pide_vale(norm)
+                    or _vale_en_curso(chat_id)):
         vale = _atender_solicitud_vale(chat_id, telefono, crudo, persona, conn)
         if vale:
             return vale
