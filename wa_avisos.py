@@ -106,9 +106,11 @@ SQL_TICKETS_SIN_VALE = (
 )
 
 SQL_COTIZACIONES = (
-    "SELECT TOP {limite} Folio, Cliente, Fecha FROM IndiceMateriales "
-    "WHERE Color = 0 AND Fecha < %s "
-    "ORDER BY Fecha, Folio"
+    "SELECT TOP {limite} I.Folio, C.Cliente, I.Fecha "
+    "FROM IndiceMateriales I "
+    "LEFT JOIN Clientes C ON C.IdCliente = I.IdCliente "
+    "WHERE I.Color = 0 AND I.Fecha < %s "
+    "ORDER BY I.Fecha, I.Folio"
 )
 
 
