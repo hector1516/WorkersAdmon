@@ -197,7 +197,10 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertEqual(enviado["descripcion"], "Mantenimiento de planta")
         self.assertEqual(enviado["placa"], "ABC-123")
         self.assertIn("VL-00055", respuesta)
-        self.assertIn("PENDIENTE", respuesta)
+        self.assertIn("pendiente de aprobación", respuesta)
+        self.assertIn("usarlo en OxxoGas", respuesta)
+        self.assertNotIn("worker", respuesta)
+        self.assertNotIn("Field", respuesta)
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_HECHO)
         self.assertEqual(self.estado["datos"]["estatus"], "PENDIENTE")
         self.assertEqual(len(self.avisados), 1)
@@ -207,7 +210,9 @@ class ValesSolicitudWa(unittest.TestCase):
         self.hasta_resumen()
         respuesta = self.atender("sí")
         self.assertEqual(self.aprobados, [(55, PERSONA["id"])])
-        self.assertIn("auto-aprob", respuesta)
+        self.assertIn("Ya está aprobado", respuesta)
+        self.assertNotIn("worker", respuesta)
+        self.assertNotIn("auto-aprob", respuesta)
         self.assertEqual(self.estado["datos"]["estatus"], "APROBADO")
 
     # ── cancelar ────────────────────────────────────────────────────────────

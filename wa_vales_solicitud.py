@@ -845,14 +845,14 @@ def _texto_exito(info, datos):
         parte for parte in (str(vehiculo.get("marca") or "").strip(),
                             str(vehiculo.get("placas") or "").strip())
         if parte)
-    base = (f"Quedó la solicitud {info['folio']} por "
-            f"${MONTO_UNITARIO:,.2f} para {cliente} con el vehículo {auto}. ")
+    base = (f"¡Listo! Tu vale {info['folio']} por "
+            f"${MONTO_UNITARIO:,.2f} para {cliente} quedó registrado con el "
+            f"vehículo {auto}. ")
     if info.get("estatus") == ESTATUS_APROBADO:
-        return base + ("Se auto-aprobó como en Field; el worker de Go Vale la "
-                       "procesa igual que cualquier vale de la app.")
-    return base + ("Está PENDIENTE de aprobación. Cuando la aprueben, el "
-                   "worker de Go Vale la procesa igual que cualquier vale de "
-                   "la app.")
+        return base + ("Ya está aprobado; en unos minutos podrás usarlo en "
+                       "OxxoGas.")
+    return base + ("Está pendiente de aprobación; en cuanto lo aprueben podrás "
+                   "usarlo en OxxoGas.")
 
 
 def _iniciar(datos_mensaje, usuario, texto, conn):
