@@ -161,7 +161,7 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertIn("Cementos del Norte", respuesta)
         self.assertIn("correcto", respuesta.lower())
         self.assertEqual(self.estado["datos"]["descripcion"],
-                         "mantenimiento de planta")
+                         "Mantenimiento de planta")
 
     def test_monto_desde_el_primer_mensaje(self):
         respuesta = self.atender("solicitar vale de 500")

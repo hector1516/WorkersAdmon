@@ -270,9 +270,9 @@ def _interpretar(texto):
     Devuelve `{vales, cliente, descripcion, vehiculo}` con lo que se entendió;
     las claves que falten se preguntan después, una por una.
     """
-    crudo = _normalizar(texto)
+    crudo = _texto(texto)
     resto = RE_SOLICITUD.sub(" ", crudo)
-    resto = re.sub(r"^\s*(?:para|de|del)\s+", "", resto)
+    resto = re.sub(r"^\s*(?:para|de|del)\s+", "", resto, flags=re.I)
     datos = {"vales": 1, "cliente": "", "descripcion": "", "vehiculo": "",
              "monto_dicho": False}
 
@@ -294,7 +294,8 @@ def _interpretar(texto):
 
     if not datos["cliente"] and resto:
         # «Hussmann proyecto HiPot y VTech»: el cliente va antes de «proyecto».
-        marca = re.search(r"\b(?:proyecto|servicio|motivo)\b\s*(.*)$", resto)
+        marca = re.search(r"\b(?:proyecto|servicio|motivo)\b\s*(.*)$", resto,
+                          re.I)
         if marca:
             datos["cliente"] = resto[:marca.start()].strip(" ,;.-")
             if not datos["descripcion"]:
