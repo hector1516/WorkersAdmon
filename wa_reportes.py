@@ -663,7 +663,7 @@ def _guardar_fotos(id_reporte, fotos, conn=None):
                 INSERT INTO ReportesServicioFotos
                 (IdReporte, FotoComprimida, Orden)
                 VALUES (%s, %s, @orden);
-                """, (int(id_reporte), data))
+                """, (int(id_reporte), int(id_reporte), data))
             guardadas += 1
         conexion.commit()
     except Exception as exc:
