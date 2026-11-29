@@ -66,6 +66,7 @@ from urllib.parse import quote
 
 from tz_mx import now_mx
 import wa_consultas
+import wa_menu
 import wa_pendientes
 import wa_persona
 import wa_politicas
@@ -276,24 +277,69 @@ MENU_CORTO = ("Puedo ayudarte con horario, dirección y mapa, teléfonos del "
 # Menú completo para personal registrado: todo lo que puede hacer con su cuenta.
 MENU_INTERNO = (
     "Esto puedo hacer con tu cuenta:\n"
-    "- Vale: «solicitar vale para Hussmann proyecto HiPot»\n"
-    "- Vales pendientes: «mis vales pendientes»\n"
-    "- Reportes: «mi último reporte» o «mis reportes»\n"
-    "- Reporte nuevo: «nuevo reporte para Hussmann»\n"
-    "- Cerrar reporte: «cerrar reporte RS-00114»\n"
-    "- Firma: «manda la firma del reporte RS-00114»\n"
-    "- Remisiones: «remisión RM-...» o «nueva remisión»\n"
-    "- Asistencia: «justificar falta de ayer por consulta médica»\n"
-    "- Tickets: manda la foto del ticket o «mis tickets»\n"
-    "- Kilómetros: manda el número o una foto del tablero\n"
-    "- Pendientes: «qué me falta hoy»\n"
-    "- Cotizaciones: «cotización 1329» (solo autorizados)\n"
-    "- Archivos: «busca el manual del PLC»\n"
-    "- Correos: «busca correos de Fersinsa»\n"
-    "- Oficina: «quién está en la oficina»\n"
-    "- Empresa: horario, dirección, teléfonos y servicios\n"
-    "Escribe la frase o dime qué necesitas y trato de hacerlo."
+    "1. Pedir vale\n"
+    "2. Mis tickets\n"
+    "3. Mis reportes\n"
+    "4. Mis kilómetros\n"
+    "5. Remisiones\n"
+    "6. Justificar asistencia\n"
+    "7. Qué me falta hoy\n"
+    "8. Archivos y correos\n"
+    "9. Oficina y empresa\n"
+    "Responde con el número."
 )
+
+# Números que ejecutan una consulta o acción directa al elegirlos.
+MENU_ACCIONES = {
+    1: "solicitar vale",
+    2: "mis tickets",
+    3: "mis reportes",
+    4: "mis kilómetros del mes",
+    7: "qué me falta hoy",
+    9: "quién está en la oficina",
+}
+
+# Detalle de cada opción del menú interno.
+MENU_DETALLE = {
+    1: ("Vales:\n"
+        "- «solicitar vale para Hussmann proyecto HiPot»\n"
+        "- «mis vales pendientes»\n"
+        "- «mi último vale» o «estado de mi vale»\n"
+        "https://field.ecc-sa.com.mx/vales"),
+    2: ("Tickets de OxxoGas:\n"
+        "- Manda la foto del ticket para registrarlo.\n"
+        "- «mis tickets» o «mi último ticket»\n"
+        "https://field.ecc-sa.com.mx/tickets"),
+    3: ("Reportes de servicio:\n"
+        "- «nuevo reporte para Hussmann»\n"
+        "- «cerrar reporte RS-00114»\n"
+        "- «liga de firma RS-00114»\n"
+        "- «pdf del reporte RS-00114»\n"
+        "https://field.ecc-sa.com.mx/reportes"),
+    4: ("Kilómetros:\n"
+        "- Manda el número del odómetro, por ejemplo «179679».\n"
+        "- O manda una foto del tablero con la palabra «km».\n"
+        "- «mis kilómetros del mes»\n"
+        "https://field.ecc-sa.com.mx/kilometros"),
+    5: ("Remisiones:\n"
+        "- «remisión RM-CM01318-01»\n"
+        "- «nueva remisión de la cotización CM01318»\n"
+        "https://field.ecc-sa.com.mx/remisiones"),
+    6: ("Asistencia:\n"
+        "- «justificar falta de ayer por consulta médica»\n"
+        "- «justificar retardo de hoy por tráfico»\n"
+        "Queda pendiente de aprobación; no cambia la asistencia."),
+    7: ("Pendientes:\n"
+        "- «qué me falta hoy»\n"
+        "Vales, kilómetros, reportes, tickets y cotizaciones."),
+    8: ("Archivos y correos:\n"
+        "- «busca el manual del PLC»\n"
+        "- «busca correos de Fersinsa»"),
+    9: ("Oficina y empresa:\n"
+        "- «quién está en la oficina»\n"
+        "- «horario», «dirección», «teléfonos», «servicios»\n"
+        "- «a quién le hablo por facturas»"),
+}
 
 FRASES_MENU = ("menu de", "menu completo", "que puedes hacer",
                "que sabes hacer", "tus funciones", "tus comandos")
@@ -1909,6 +1955,20 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         if vale:
             return vale
 
+    # Número elegido del menú recién mostrado. Va antes del odómetro para que
+    # un «1» no se guarde como kilómetros.
+    elegido = wa_menu.tomar(chat_id, crudo)
+    if elegido:
+        ambito, numero = elegido
+        if ambito == "interno" and persona:
+            frase = MENU_ACCIONES.get(numero)
+            if frase:
+                return _responder_reglas(chat_id, telefono, frase, kb=kb,
+                                         ahora=ahora, conn=conn)
+            return MENU_DETALLE.get(numero, MENU_INTERNO)
+        if ambito == "publico":
+            return _respuesta_opcion(numero, kb, ahora)
+
     # Un numero solo es la lectura del odometro de un usuario registrado. Va
     # antes que el menu: escribir "179679" no es pedir informacion.
     if persona:
@@ -1926,7 +1986,11 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
 
     # Menú: el completo solo para registrados; al externo, el público.
     if _pide_menu(norm):
-        return MENU_INTERNO if persona else MENU
+        if persona:
+            wa_menu.marcar(chat_id, "interno")
+            return MENU_INTERNO
+        wa_menu.marcar(chat_id, "publico")
+        return MENU
 
     # Opcion numerica del menu.
     opcion = _opcion_menu(norm)

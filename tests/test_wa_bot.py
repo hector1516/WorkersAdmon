@@ -31,6 +31,7 @@ sys.path.insert(0, REPO)
 
 import wa_bot  # noqa: E402
 import wa_consultas  # noqa: E402
+import wa_menu  # noqa: E402
 import wa_pendientes  # noqa: E402
 import wa_persona  # noqa: E402
 import wa_politicas  # noqa: E402
@@ -86,8 +87,10 @@ class BotWa(unittest.TestCase):
         # resultado no dependa del azar.
         self._azar = wa_bot.random.random
         wa_bot.random.random = lambda: 0.0
+        wa_menu.limpiar()
 
     def tearDown(self):
+        wa_menu.limpiar()
         wa_bot.random.random = self._azar
 
     def responder(self, texto, telefono=DESCONOCIDO, ahora=None, kb=None,
@@ -122,9 +125,24 @@ class BotWa(unittest.TestCase):
     # ── registrado ───────────────────────────────────────────────────────────
     def test_menu_completo_solo_para_registrados(self):
         r = self.responder("menú", telefono=REGISTRADO)
-        self.assertIn("solicitar vale", r)
-        self.assertIn("busca el manual del PLC", r)
-        self.assertIn("mis vales pendientes", r)
+        self.assertIn("1. Pedir vale", r)
+        self.assertIn("3. Mis reportes", r)
+        self.assertIn("9. Oficina", r)
+
+    def test_numero_del_menu_interno_muestra_la_seccion(self):
+        self.responder("menú", telefono=REGISTRADO)
+        r = self.responder("5", telefono=REGISTRADO)
+        self.assertIn("Remisiones", r)
+        self.assertIn("nueva remisión", r)
+
+    def test_numero_del_menu_publico_contesta_horario(self):
+        self.responder("menú")
+        r = self.responder("1")
+        self.assertIn("9:00", r)
+
+    def test_numero_sin_menu_no_abre_el_menu(self):
+        r = self.responder("179679")
+        self.assertNotIn("1. Pedir vale", r)
 
     def test_menu_de_desconocido_es_el_publico(self):
         r = self.responder("menú")
@@ -630,8 +648,8 @@ class SarcasmoEnBot(unittest.TestCase):
     def test_mensaje_sin_intencion_pide_aclarar_y_ofrece_menu(self):
         r = self.responder("Esta bien eso bot, son cada lunes")
         self.assertIn("no entendí ese mensaje", r)
-        self.assertIn("solicitar vale", r)
-        self.assertIn("busca el manual del PLC", r)
+        self.assertIn("1. Pedir vale", r)
+        self.assertIn("2. Mis tickets", r)
         self.assertNotIn(self.FRASE, r)        # ya no suelta un hecho random
         self.assertNotIn("1. Horario", r)      # ni el menú seco
         self.assertNotIn("¡Hola, Héctor!", r)  # ni el saludo genérico
@@ -902,8 +920,8 @@ class FallbackConCriterio(unittest.TestCase):
     def test_fallback_sin_tema_pide_aclarar(self):
         r = self.responder("asdf qwerty")
         self.assertIn("no entendí ese mensaje", r)
-        self.assertIn("solicitar vale", r)
-        self.assertIn("busca el manual del PLC", r)
+        self.assertIn("1. Pedir vale", r)
+        self.assertIn("2. Mis tickets", r)
 
     def test_desconocido_sin_tema_recibe_menu(self):
         r = self.responder("asdf qwerty", telefono=DESCONOCIDO)
