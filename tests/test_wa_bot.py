@@ -35,6 +35,7 @@ import wa_pendientes  # noqa: E402
 import wa_persona  # noqa: E402
 import wa_politicas  # noqa: E402
 import wa_presencia  # noqa: E402
+import wa_vales_solicitud  # noqa: E402
 import eccsa_db  # noqa: E402
 
 CHAT = "5218123211516@c.us"
@@ -976,6 +977,269 @@ class ResumenPendientesEnBot(unittest.TestCase):
         wa_bot.responder(CHAT, DESCONOCIDO, "¿qué me falta hoy?",
                          kb=self.kb)
         self.assertEqual(self.llamadas, [])
+
+
+class BasePropia:
+    """Dobles de HUB_SolicitudVales, HUB_OxxoGasTickets, ReportesServicio,
+    HUB_Users y HUB_RegistroKilometros, en memoria."""
+
+    def __init__(self):
+        self.vales = []      # (Id, FechaSolicitud, MontoUnit, Estatus,
+                             #  FechaAprobado, IdSolicitante)
+        self.tickets = []    # (Folio, Descripcion, FechaRegistro, Estacion,
+                             #  IdUsuario)
+        self.reportes = []   # (IdReporte, Folio, Fecha, Cliente, Estatus,
+                             #  IdUsuario)
+        self.perfiles = []   # (Id, Nombre, Puesto)
+        self.km = []         # (Kilometros, FechaHora, IdUsuario, IdAutomovil)
+        self.sin_puesto = False
+        self.sqls = []
+
+
+class CursorPropia:
+    def __init__(self, base):
+        self.base = base
+        self.una = None
+        self.todas = []
+
+    def execute(self, sql, params=()):
+        base = self.base
+        q = " ".join(str(sql).split()).upper()
+        base.sqls.append((q, tuple(params)))
+        self.una, self.todas = None, []
+
+        if "FROM HUB_SOLICITUDVALES" in q:
+            yo = params[0]
+            filas = [v for v in base.vales if v[5] == yo]
+            filas.sort(key=lambda v: (v[1], v[0]), reverse=True)
+            self.una = tuple(filas[0][:5]) if filas else None
+
+        elif "FROM HUB_OXXOGASTICKETS" in q:
+            yo = params[0]
+            filas = [t for t in base.tickets if t[4] == yo]
+            filas.sort(key=lambda t: (t[2], t[0]), reverse=True)
+            self.una = tuple(filas[0][:4]) if filas else None
+
+        elif "FROM REPORTESSERVICIO" in q:
+            yo, folio = params
+            fila = next((r for r in base.reportes
+                         if r[5] == yo and r[1] == folio), None)
+            self.una = tuple(fila[:5]) if fila else None
+
+        elif "FROM HUB_USERS" in q:
+            if self.base.sin_puesto and "U.PUESTO" in q:
+                raise RuntimeError("Invalid column name 'Puesto'")
+            yo = params[0]
+            fila = next((p for p in base.perfiles if p[0] == yo), None)
+            if fila and "U.PUESTO" in q:
+                self.una = (fila[1], fila[2])
+            elif fila:
+                self.una = (fila[1],)
+            else:
+                self.una = None
+
+        elif "FROM HUB_REGISTROKILOMETROS" in q:
+            yo, desde = params
+            filas = [k for k in base.km if k[2] == yo and k[1] >= desde]
+            if "GROUP BY IDAUTOMOVIL" in q:
+                autos = {}
+                for k in filas:
+                    autos.setdefault(k[3], []).append(k)
+                self.todas = [(auto, min(k[0] for k in ks),
+                               max(k[0] for k in ks), len(ks))
+                              for auto, ks in sorted(autos.items())]
+            else:
+                filas.sort(key=lambda k: k[1], reverse=True)
+                self.una = (filas[0][0], filas[0][1]) if filas else None
+
+        else:
+            raise AssertionError(f"SQL inesperado: {q}")
+
+    def fetchone(self):
+        return self.una
+
+    def fetchall(self):
+        return self.todas
+
+    def close(self):
+        pass
+
+
+class ConexionPropia:
+    def __init__(self, base):
+        self.base = base
+
+    def cursor(self):
+        return CursorPropia(self.base)
+
+    def commit(self):
+        pass
+
+
+class DatosPropiosEnBot(unittest.TestCase):
+    """
+    «Mi último vale», «mi ticket», «mi reporte RS-…», «mi perfil» y
+    «kilometraje» se contestan con reglas, sin IA, y solo con datos del que
+    escribe. La base se dobla en memoria.
+    """
+
+    YO = 1                      # Daniel Perez en `kb_falso`
+
+    def setUp(self):
+        self.kb = kb_falso()
+        self.base = BasePropia()
+        self.conn = ConexionPropia(self.base)
+        self._azar = wa_bot.random.random
+        wa_bot.random.random = lambda: 0.0
+        self._sarcasmo = wa_persona.sarcasmo
+        wa_persona.sarcasmo = lambda usuario_id, hechos=None, conn=None: ""
+        self._ahora = wa_consultas.now_mx
+        wa_consultas.now_mx = lambda: datetime(2026, 11, 26, 10, 0)
+
+    def tearDown(self):
+        wa_bot.random.random = self._azar
+        wa_persona.sarcasmo = self._sarcasmo
+        wa_consultas.now_mx = self._ahora
+
+    def responder(self, texto, telefono=REGISTRADO):
+        return wa_bot.responder(CHAT, telefono, texto, kb=self.kb,
+                                conn=self.conn)
+
+    def _un_vale(self, ident=102, fecha=None, estatus="PENDIENTE", dueno=None):
+        self.base.vales.append(
+            (ident, fecha or datetime(2026, 11, 26), 500.0, estatus, None,
+             self.YO if dueno is None else dueno))
+
+    # ── vales ────────────────────────────────────────────────────────────────
+    def test_ultimo_vale_con_folio_monto_fecha_estatus_y_enlace(self):
+        self._un_vale(101, datetime(2026, 11, 20), "GENERADO")
+        self._un_vale(102, datetime(2026, 11, 26), "PENDIENTE")
+        self._un_vale(999, datetime(2026, 11, 27), "GENERADO", dueno=5)
+        r = self.responder("¿cuál es mi último vale?")
+        self.assertIn("VL-00102", r)
+        self.assertIn("$500.00", r)
+        self.assertIn("26 nov 2026", r)
+        self.assertIn("Estatus: PENDIENTE", r)
+        self.assertIn(wa_bot.FIELD_URL + "/vales", r)
+        self.assertNotIn("VL-00999", r)
+
+    def test_cuando_me_dan_mi_vale_sin_fecha_lo_dice(self):
+        self._un_vale()
+        r = self.responder("¿cuándo me dan mi vale?")
+        self.assertIn("VL-00102", r)
+        self.assertIn("No tengo registrada una fecha de entrega", r)
+
+    def test_vale_sin_registros_no_inventa(self):
+        r = self.responder("estado de mi vale")
+        self.assertIn("No tienes vales registrados a tu nombre", r)
+        self.assertNotIn("VL-", r)
+
+    # ── tickets ──────────────────────────────────────────────────────────────
+    def test_ultimo_ticket_con_folio_fecha_estacion_y_enlace(self):
+        self.base.tickets = [
+            ("T-8", "Carga 30 L", datetime(2026, 11, 10), "200", self.YO),
+            ("T-9", "Carga 40 L", datetime(2026, 11, 26), "900", self.YO),
+            ("T-X", "De otro", datetime(2026, 11, 27), "000", 5),
+        ]
+        r = self.responder("mi último ticket")
+        self.assertIn("T-9", r)
+        self.assertIn("26 nov 2026", r)
+        self.assertIn("Estación 900", r)
+        self.assertIn("Carga 40 L", r)
+        self.assertIn(wa_bot.FIELD_URL + "/tickets", r)
+        self.assertNotIn("T-8", r)
+        self.assertNotIn("T-X", r)
+
+    # ── reporte por folio ────────────────────────────────────────────────────
+    def test_reporte_propio_por_folio(self):
+        self.base.reportes = [
+            (1001, "RS-00114", datetime(2026, 11, 20), "ACME", "Firmado",
+             self.YO),
+        ]
+        r = self.responder("estado del reporte RS-00114")
+        self.assertIn("RS-00114", r)
+        self.assertIn("ACME", r)
+        self.assertIn("Estatus: Firmado", r)
+        self.assertIn(wa_bot.FIELD_URL + "/reportes/1001", r)
+
+    def test_reporte_ajeno_no_se_muestra(self):
+        self.base.reportes = [
+            (1004, "RS-00114", datetime(2026, 11, 20), "Otra Empresa",
+             "Firmado", 5),
+        ]
+        r = self.responder("mi reporte RS-00114")
+        self.assertEqual(r.split("\n")[0],
+                         "No encontré el reporte RS-00114 a tu nombre.")
+        self.assertNotIn("Otra Empresa", r)
+        self.assertNotIn("Firmado", r)
+        self.assertNotIn("/reportes/", r)
+
+    # ── perfil ───────────────────────────────────────────────────────────────
+    def test_perfil_nombre_puesto_y_whatsapp(self):
+        self.base.perfiles = [(self.YO, "Daniel Perez",
+                               "Supervisor de mantenimiento")]
+        r = self.responder("mi perfil")
+        self.assertIn("Eres Daniel Perez", r)
+        self.assertIn("Puesto: Supervisor de mantenimiento", r)
+        self.assertIn(REGISTRADO, r)
+
+    def test_perfil_sin_columna_puesto_no_lo_inventa(self):
+        self.base.perfiles = [(self.YO, "Daniel Perez", None)]
+        self.base.sin_puesto = True
+        r = self.responder("quién soy")
+        self.assertIn("Eres Daniel Perez", r)
+        self.assertIn("Puesto: no registrado", r)
+        sqls = [q for q, _ in self.base.sqls if "FROM HUB_USERS" in q]
+        self.assertEqual(len(sqls), 2)      # reintento sin la columna Puesto
+
+    # ── kilómetros ───────────────────────────────────────────────────────────
+    def test_sinonimos_de_kilometros(self):
+        self.base.km = [
+            (100.0, datetime(2026, 11, 1), self.YO, 7),
+            (250.0, datetime(2026, 11, 15), self.YO, 7),
+        ]
+        for frase in ("mi kilometraje", "el odómetro", "cuánto llevo de km"):
+            r = self.responder(frase)
+            self.assertIn("150 km recorridos", r, frase)
+            self.assertIn(wa_bot.FIELD_URL + "/kilometros", r, frase)
+
+    # ── no secuestra una accion en curso ─────────────────────────────────────
+    def test_solicitud_de_vale_no_se_confunde_con_la_consulta(self):
+        self._un_vale()
+        self._atender = wa_vales_solicitud.atender
+        self.pedidos = []
+
+        def atender_falso(datos, persona=None, conn=None):
+            self.pedidos.append(datos.get("texto"))
+            return "¿Para qué cliente es el vale?"
+
+        wa_vales_solicitud.atender = atender_falso
+        try:
+            r = self.responder("solicitar vale para Hussmann proyecto HiPot")
+        finally:
+            wa_vales_solicitud.atender = self._atender
+        self.assertIn("cliente", r.lower())
+        self.assertNotIn("Tu último vale", r)
+        self.assertNotIn("VL-", r)
+        self.assertEqual(self.pedidos,
+                         ["solicitar vale para Hussmann proyecto HiPot"])
+        self.assertFalse(any("HUB_SOLICITUDVALES" in q
+                             for q, _ in self.base.sqls))
+
+    def test_pide_otra_consulta_reconoce_las_frases_nuevas(self):
+        self.assertFalse(wa_bot.pide_otra_consulta(
+            "solicitar vale para Hussmann proyecto HiPot"))
+        for frase in ("mi último vale", "mi perfil", "mi ticket",
+                      "estado del reporte RS-00114", "mi kilometraje"):
+            self.assertTrue(wa_bot.pide_otra_consulta(frase), frase)
+
+    def test_desconocido_no_ve_datos_propios(self):
+        self._un_vale()
+        r = self.responder("mi último vale", telefono=DESCONOCIDO)
+        self.assertNotIn("VL-00102", r)
+        self.assertNotIn(wa_bot.FIELD_URL + "/vales", r)
+        self.assertFalse(any("HUB_SOLICITUDVALES" in q
+                             for q, _ in self.base.sqls))
 
 
 if __name__ == "__main__":

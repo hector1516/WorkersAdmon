@@ -21,6 +21,11 @@ que dice `HUB_Config`.
      `govale_recordatorio_dias_max` días (default 15) ya no se recuerda: es la
      misma regla de `cron_vales_recordatorios`, y son tickets que no se van a
      subir, así que insistir solo molesta.
+     Con `wa_rec_vale_individual` encendido se manda **uno por vale**, con
+     folio, monto, fecha y el enlace a `https://field.ecc-sa.com.mx/vales`.
+     Se usa una forma u otra, nunca las dos: el resumen agrupado es el de
+     fábrica y el individual es el que se pidió para que el técnico tenga a
+     mano el enlace de cada vale.
   3. **RESUMEN**: el lunes entre 09:00 y 09:30, un resumen corto con lo que el
      usuario tiene pendiente. Sin datos no hay mensaje.
 
@@ -89,6 +94,7 @@ CLAVES_CONFIG = (
     "wa_rec_km_dias",
     "wa_rec_vale_horas",
     "wa_rec_vale_max",
+    "wa_rec_vale_individual",
     "wa_rec_resumen",
     "wa_rec_max_dia",
     "govale_recordatorio_dias_max",
@@ -99,17 +105,21 @@ DEFAULTS = {
     "km_dias": 3,
     "vale_horas": 48,
     "vale_max": 3,
+    "vale_individual": False,
     "resumen": True,
     "max_dia": 3,
     "vale_dias_max": 15,
 }
+
+# A dónde se sube el comprobante. Es la misma página de Field que usa la app.
+ENLACE_VALES = "https://field.ecc-sa.com.mx/vales"
 
 # ── SQL ──────────────────────────────────────────────────────────────────────
 # Todo con `%s` (pymssql/DB-Lib no soporta `?`).
 
 SQL_CONFIG = (
     "SELECT Clave, CAST(Valor AS VARCHAR(200)) FROM HUB_Config "
-    "WHERE Clave IN (%s, %s, %s, %s, %s, %s, %s)"
+    "WHERE Clave IN (%s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 SQL_CONTEO_DIA = (
@@ -330,6 +340,8 @@ def leer_config(conn):
         "km_dias": _ent(valores.get("wa_rec_km_dias"), DEFAULTS["km_dias"]),
         "vale_horas": _ent(valores.get("wa_rec_vale_horas"), DEFAULTS["vale_horas"]),
         "vale_max": _ent(valores.get("wa_rec_vale_max"), DEFAULTS["vale_max"]),
+        "vale_individual": _flag(valores.get("wa_rec_vale_individual"),
+                                 DEFAULTS["vale_individual"]),
         "resumen": _flag(valores.get("wa_rec_resumen"), DEFAULTS["resumen"]),
         "max_dia": _ent(valores.get("wa_rec_max_dia"), DEFAULTS["max_dia"]),
         "vale_dias_max": _ent(valores.get("govale_recordatorio_dias_max"),
@@ -514,13 +526,12 @@ def _candidatos_km(conn, cfg, ahora):
     return salida
 
 
-def _candidatos_vales(conn, cfg, ahora):
+def _vales_pendientes(conn, cfg, ahora):
     """
-    Vales GENERADO sin comprobante, pasadas las horas de gracia y dentro del
-    tope de edad (`govale_recordatorio_dias_max`, default 15 días).
+    Vales GENERADO sin comprobante, dentro de la gracia y del tope de edad.
 
-    Se agrupan **por persona**: un solo mensaje con sus vales pendientes. Antes
-    salía uno por vale y quien tenía cuatro recibía cuatro mensajes seguidos.
+    Devuelve `{usuario_id: [(id, monto, fecha, nombre, telefono), ...]}`. Lo
+    comparten el aviso agrupado y el individual para que la regla sea la misma.
     """
     corte = ahora - timedelta(hours=cfg["vale_horas"])
     corte_viejo = ahora - timedelta(days=cfg["vale_dias_max"])
@@ -532,7 +543,18 @@ def _candidatos_vales(conn, cfg, ahora):
             continue
         por_usuario.setdefault(usuario_id, []).append(
             (vale_id, fila[2], fila[3], str(fila[4] or "").strip(), fila[5]))
+    return por_usuario
 
+
+def _candidatos_vales(conn, cfg, ahora):
+    """
+    Vales GENERADO sin comprobante, pasadas las horas de gracia y dentro del
+    tope de edad (`govale_recordatorio_dias_max`, default 15 días).
+
+    Se agrupan **por persona**: un solo mensaje con sus vales pendientes. Antes
+    salía uno por vale y quien tenía cuatro recibía cuatro mensajes seguidos.
+    """
+    por_usuario = _vales_pendientes(conn, cfg, ahora)
     salida = []
     for usuario_id, vales in por_usuario.items():
         nombre, telefono = vales[0][3], vales[0][4]
@@ -554,6 +576,35 @@ def _candidatos_vales(conn, cfg, ahora):
             "texto": texto,
             "motivo": f"{len(vales)} vale(s) sin comprobante",
         })
+    return salida
+
+
+def _candidatos_vales_individual(conn, cfg, ahora):
+    """
+    Un aviso por vale, con folio, monto, fecha y el enlace para subirlo.
+
+    Se pide con `wa_rec_vale_individual`: es la forma accionable del aviso.
+    La clave es el folio (`v<id>`), así que el dedupe diario del índice único
+    es un aviso por vale y por día; el tope de por vida (`wa_rec_vale_max`) se
+    cuenta por vale con esa misma clave.
+    """
+    por_usuario = _vales_pendientes(conn, cfg, ahora)
+    salida = []
+    for usuario_id, vales in por_usuario.items():
+        nombre, telefono = vales[0][3], vales[0][4]
+        for vale_id, monto, fecha, _nombre, _telefono in vales:
+            folio = f"VL-{vale_id:05d}"
+            texto = (f"Hola {nombre}, el vale {folio} por {_dinero(monto)} "
+                     f"del {_fecha(fecha)} sigue sin comprobante. "
+                     f"Súbelo aquí: {ENLACE_VALES}")
+            salida.append({
+                "tipo": "VALE",
+                "clave": f"v{vale_id}",
+                "usuario_id": usuario_id,
+                "telefono": telefono,
+                "texto": texto,
+                "motivo": f"vale {folio} sin comprobante",
+            })
     return salida
 
 
@@ -684,7 +735,10 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
             return "recordatorios apagados", 0
 
         candidatos = _candidatos_km(conn, cfg, ahora)
-        candidatos += _candidatos_vales(conn, cfg, ahora)
+        if cfg.get("vale_individual"):
+            candidatos += _candidatos_vales_individual(conn, cfg, ahora)
+        else:
+            candidatos += _candidatos_vales(conn, cfg, ahora)
         if cfg["resumen"] and es_resumen(ahora):
             candidatos += _candidatos_resumen(conn, ahora)
 

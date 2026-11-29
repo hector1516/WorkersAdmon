@@ -33,8 +33,12 @@ qué paso va el chat):
 - «no» / «cancelar» en cualquier paso cancela y no toca nada.
 - La confirmación es explícita: sin «sí» no se escribe en Field.
 - Solo usuarios registrados. En grupos no se atiende.
-- Si no hay vehículo asignado, si el monto pedido es más de un vale, si el
-  vehículo ya tiene vale hoy o si no hay saldo, se explica y no se guarda.
+- El vehículo por omisión es el asignado; si la persona escribe placa o
+  modelo se busca en `HUB_Automoviles`, se confirma antes de usarlo y, si hay
+  ambigüedad, se pide la placa.
+- Si no hay vehículo asignado (y no se dio uno válido), si el monto pedido es
+  más de un vale, si el vehículo ya tiene vale hoy o si no hay saldo, se
+  explica y no se guarda.
 
 Contrato:
 
@@ -110,6 +114,15 @@ TEXTO_SIN_CLIENTE = ("No encontré el cliente «{cliente}» en el catálogo de "
                      "Field. ¿Cómo aparece exactamente?")
 TEXTO_CLIENTE_AMBIGUO = ("Hay varios clientes que coinciden con «{cliente}». "
                          "¿Me escribes el nombre completo?")
+TEXTO_VEHICULO = ("¿Con qué vehículo es el vale? Escríbeme la placa o la marca "
+                  "y modelo como aparecen en Field.")
+TEXTO_VEHICULO_CONFIRMA = ("Encontré este vehículo: {vehiculo}. "
+                           "¿Es el correcto? Responde «sí» o «no».")
+TEXTO_VEHICULO_AMBIGUO = ("Hay varios vehículos que coinciden con «{texto}». "
+                          "¿Me escribes la placa completa?")
+TEXTO_VEHICULO_SIN_ASIGNAR = ("No encontré «{texto}» y no tienes un vehículo "
+                              "asignado. ¿Me escribes la placa tal como viene "
+                              "en Field?")
 TEXTO_CANCELADO = "Cancelé la solicitud del vale. No se guardó nada."
 TEXTO_NO_GUARDE = "No pude guardar la solicitud: {motivo} No se registró nada."
 
@@ -309,7 +322,9 @@ def _interpretar(texto):
                     datos["descripcion"] = ", ".join(partes[1:])
 
     if not datos.get("monto_dicho"):
-        cantidad = _cantidad_de_monto(crudo)
+        # El monto se busca en lo que queda tras quitar las etiquetas: una
+        # placa como XYZ-987 no es un monto y no debe invalidar el vale.
+        cantidad = _cantidad_de_monto(resto)
         if cantidad is not None:
             datos["vales"] = cantidad
     return datos
@@ -453,11 +468,26 @@ SQL_BUSCAR_AUTO = """
 """
 
 
-def _vehiculo_por_texto(texto, conn=None):
-    """Auto por placa o marca/modelo, o None si no hay una sola coincidencia."""
+def _nombre_vehiculo(vehiculo):
+    """«Nissan NP300 ABC-123» a partir del dict del vehículo."""
+    vehiculo = vehiculo or {}
+    return " ".join(
+        parte for parte in (str(vehiculo.get("marca") or "").strip(),
+                            str(vehiculo.get("placas") or "").strip())
+        if parte)
+
+
+def _buscar_vehiculos(texto, conn=None):
+    """
+    Vehículos de `HUB_Automoviles` que coinciden con la placa o el modelo.
+
+    Devuelve la lista (vacía, uno o varios). Varios significa ambigüedad y el
+    flujo pide la placa en vez de adivinar: un vale con el vehículo equivocado
+    se cobra al auto equivocado.
+    """
     texto = _texto(texto, 80)
     if not texto:
-        return None
+        return []
     conexion = conn if conn is not None else _conexion()
     try:
         with conexion.cursor(as_dict=True) as cur:
@@ -466,13 +496,17 @@ def _vehiculo_por_texto(texto, conn=None):
             filas = cur.fetchall() or []
     except Exception as exc:
         _log(f"no se pudo buscar el vehículo {texto}: {exc}")
-        return None
-    if len(filas) != 1:
-        return None
-    fila = filas[0]
-    marca = str(fila.get("MarcaModelo") or "").strip()
-    placas = str(fila.get("Placas") or "").strip()
-    return {"id": fila.get("Id"), "marca": marca, "placas": placas}
+        return []
+    return [{"id": fila.get("Id"),
+             "marca": str(fila.get("MarcaModelo") or "").strip(),
+             "placas": str(fila.get("Placas") or "").strip()}
+            for fila in filas]
+
+
+def _vehiculo_por_texto(texto, conn=None):
+    """Auto por placa o marca/modelo, o None si no hay una sola coincidencia."""
+    filas = _buscar_vehiculos(texto, conn)
+    return filas[0] if len(filas) == 1 else None
 
 
 def _vehiculo(id_usuario, conn=None):
@@ -737,6 +771,15 @@ def _pregunta(paso, espera, datos):
     return TEXTO_DESCRIPCION
 
 
+def _guardar_estado(estado, usuario, paso, datos, conn):
+    """Guarda el avance sin romper el turno si la escritura falla."""
+    try:
+        _escribir_estado(estado.get("chat_id"), _id_usuario(usuario), paso,
+                         datos, conn, estado_id=estado.get("id"))
+    except Exception as exc:
+        _log(f"no se pudo guardar el paso {paso}: {exc}")
+
+
 def _avanzar(estado, usuario, datos, conn):
     """Guarda el avance y devuelve la siguiente pregunta (o el cierre)."""
     vales = datos.get("vales")
@@ -760,13 +803,28 @@ def _avanzar(estado, usuario, datos, conn):
         return TEXTO_MONTO_INVALIDO
 
     if datos.get("vales") and not datos.get("vehiculo"):
-        vehiculo = None
-        if datos.get("vehiculo_texto"):
-            vehiculo = _vehiculo_por_texto(datos.get("vehiculo_texto"), conn)
-            datos.pop("vehiculo_texto", None)
+        # Si la persona escribió placa o modelo, se busca en HUB_Automoviles.
+        # Con una sola coincidencia se propone y se confirma; con varias se
+        # pide la placa. Sin coincidencia se cae al vehículo asignado.
+        texto_auto = datos.pop("vehiculo_texto", None)
+        if texto_auto:
+            candidatos = _buscar_vehiculos(texto_auto, conn)
+            if len(candidatos) == 1:
+                datos["vehiculo_candidato"] = candidatos[0]
+                datos["espera"] = "confirmar_vehiculo"
+                _guardar_estado(estado, usuario, PASO_CAPTURA, datos, conn)
+                return TEXTO_VEHICULO_CONFIRMA.format(
+                    vehiculo=_nombre_vehiculo(candidatos[0]))
+            if candidatos:
+                datos["espera"] = "vehiculo"
+                _guardar_estado(estado, usuario, PASO_CAPTURA, datos, conn)
+                return TEXTO_VEHICULO_AMBIGUO.format(texto=texto_auto)
+        vehiculo = _vehiculo(_id_usuario(usuario), conn)
         if not vehiculo:
-            vehiculo = _vehiculo(_id_usuario(usuario), conn)
-        if not vehiculo:
+            if texto_auto:
+                datos["espera"] = "vehiculo"
+                _guardar_estado(estado, usuario, PASO_CAPTURA, datos, conn)
+                return TEXTO_VEHICULO_SIN_ASIGNAR.format(texto=texto_auto)
             return _cerrar(estado, PASO_ERROR, "sin vehículo asignado",
                            TEXTO_SIN_VEHICULO, datos, conn)
         datos["vehiculo"] = vehiculo
@@ -881,6 +939,23 @@ def _continuar(estado, usuario, texto, norm, conn):
             return _ejecutar(estado, usuario, datos, conn)
         # Sin «sí» no se escribe: se repite el resumen.
         return _resumen(datos)
+
+    if espera == "confirmar_vehiculo":
+        candidato = datos.get("vehiculo_candidato") or {}
+        if _afirmativo(norm) and candidato.get("id"):
+            datos["vehiculo"] = candidato
+            datos.pop("vehiculo_candidato", None)
+            return _avanzar(estado, usuario, datos, conn)
+        datos.pop("vehiculo_candidato", None)
+        datos["espera"] = "vehiculo"
+        _guardar_estado(estado, usuario, PASO_CAPTURA, datos, conn)
+        return TEXTO_VEHICULO
+
+    if espera == "vehiculo":
+        if not _texto(texto, 80):
+            return TEXTO_VEHICULO
+        datos["vehiculo_texto"] = _texto(texto, 80)
+        return _avanzar(estado, usuario, datos, conn)
 
     if espera == "confirmar_cliente":
         candidato = datos.get("cliente_candidato") or {}

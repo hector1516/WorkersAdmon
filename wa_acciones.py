@@ -19,7 +19,13 @@ Flujo (una fila de `HUB_BotAcciones` guarda en qué paso va el chat):
 - El ticket se inserta con `api.vales_tickets.registrar_ticket`, el mismo
   camino que usa `POST /tickets` de Field, así que las reglas (folio único,
   vale opcional que se cierra, cliente y descripción heredados del vale) son
-  las mismas.
+  las mismas. El cierre del vale lo hace `cerrar_vale` dentro del insertador:
+  aquí no hay SQL paralelo.
+- Si la persona no dictó vale, se propone el vale APROBADO/GENERADO más
+  reciente de su vehículo que no tenga ticket. Se ve en el resumen y solo se
+  vincula con el «sí» de la confirmación.
+- Si la lectura de la foto falló, «reintentar» vuelve a leer la MISMA foto ya
+  guardada; no se pide otra.
 - Los avisos son los que ya existen: el push del ticket lo reparte
   `notif_dispatch.detectar_tickets_oxxogas` al ver la fila nueva en
   `HUB_OxxoGasTickets`, y el aviso de Telegram se pide igual que en Field.
@@ -70,9 +76,11 @@ MAX_FOLIO = 20
 TEXTO_FOTO = ("Con gusto te registro el ticket de OxxoGas. "
               "Mándame la foto del ticket, donde vengan el folio y la estación.")
 TEXTO_FOLIO = ("No pude leer el folio en la foto. ¿Me lo pasas? "
-               "Son los números que están junto al código de barras.")
+               "Son los números que están junto al código de barras. "
+               "Si quieres, escribe «reintentar» y vuelvo a leer la misma foto.")
 TEXTO_ESTACION = ("Tampoco alcancé a leer la estación. ¿En qué estación "
-                  "cargaste? Escríbela como viene en el ticket.")
+                  "cargaste? Escríbela como viene en el ticket. "
+                  "O escribe «reintentar» para volver a leer la foto.")
 TEXTO_CANCELADO = "Cancelé el registro del ticket. No se guardó nada."
 TEXTO_NO_IMAGEN = ("Para el ticket necesito una imagen del comprobante "
                    "(JPG o PNG). Ese archivo no lo puedo usar como foto.")
@@ -88,6 +96,11 @@ TEXTO_SIN_VALE = ("El vale #{vale} no existe. No guardé el ticket. "
 TEXTO_VALE_OTRO = ("El vale #{vale} es de otro vehículo, no del tuyo. "
                    "No guardé el ticket.")
 TEXTO_NO_GUARDE = "No pude guardar el ticket: {motivo} No se registró nada."
+TEXTO_REINTENTAR_SIN_FOTO = ("No tengo la foto guardada en esta conversación, "
+                             "así que no hay nada que volver a leer. "
+                             "Mándamela de nuevo, por favor.")
+TEXTO_REINTENTAR_FALLO = ("Volví a leer la misma foto y no encontré el folio "
+                          "ni la estación.")
 
 AFIRMATIVOS = frozenset({
     "si", "sí", "confirmo", "confirmar", "correcto", "va", "ok", "okay",
@@ -108,6 +121,13 @@ RE_ESTACION = re.compile(r"estaci[oó]n\s*[:#-]?\s*([^\n]{2,80})",
                          re.IGNORECASE)
 RE_VALE = re.compile(r"vale\s*[:#-]?\s*(\d{1,10})", re.IGNORECASE)
 RE_NUMERO = re.compile(r"^[\d\s,.-]{4,20}$")
+
+# «reintentar» solo tiene sentido cuando ya hay una foto guardada.
+REINTENTAR = frozenset({
+    "reintentar", "reintenta", "reintento", "reintenta ocr", "reintenta la foto",
+    "otra vez", "volver a leer", "vuelve a leer", "leer otra vez",
+    "lee otra vez", "intenta de nuevo", "intentalo de nuevo",
+})
 
 
 def _log(mensaje):
@@ -177,6 +197,28 @@ def _pide_registrar(norm):
     if "ticket" not in norm:
         return False
     return any(verbo in norm.split() for verbo in VERBOS_ALTA)
+
+
+def _quiere_reintentar(norm):
+    """True si el mensaje pide volver a leer la misma foto."""
+    if not norm:
+        return False
+    return norm in REINTENTAR or norm.startswith("reintent")
+
+
+def _ocr(ruta):
+    """
+    Lectura de la foto por la misma vía que Field (`wa_ocr.extraer`).
+
+    Es una función aparte para que se pueda doblar en las pruebas sin cargar
+    la IA y para que el reintento use exactamente el mismo lector.
+    """
+    try:
+        import wa_ocr
+        return wa_ocr.extraer(ruta) or {}
+    except Exception as exc:
+        _log(f"sin OCR del ticket: {exc}")
+        return {}
 
 
 def _imagen(adjunto):
@@ -261,6 +303,12 @@ def _resumen(datos):
         lineas.append(f"Vehículo: {marca}")
     if datos.get("vale"):
         lineas.append(f"Vale: #{datos['vale']}")
+        propuesto = datos.get("vale_propuesto") or {}
+        if propuesto and str(propuesto.get("id")) == str(datos["vale"]):
+            lineas.append(
+                f"  ({_dinero(propuesto.get('monto'))} del "
+                f"{_fecha_corta(propuesto.get('fecha'))}; se vincula y se "
+                "cierra si respondes «sí»)")
     lineas.append("Foto: recibida")
     lineas.append("")
     lineas.append("Responde «sí» para guardarlo o «no» para cancelar.")
@@ -355,6 +403,56 @@ def _vehiculo(id_usuario, conn=None):
         return wa_bot.auto_asignado(conexion, id_usuario)
     except Exception as exc:
         _log(f"no se pudo leer el vehículo de {id_usuario}: {exc}")
+        return None
+
+
+# Vale que se puede vincular al ticket: el más reciente del vehículo que
+# esté APROBADO o GENERADO y todavía no tenga ticket. Es la misma condición
+# de `vales_abiertos` de Field, solo que acotada al vehículo y al más nuevo.
+SQL_VALE_ABIERTO = """
+    SELECT TOP 1 s.Id, s.IdAutomovil, s.IdCliente, s.MontoUnit,
+           s.FechaSolicitud, s.Estatus
+    FROM HUB_SolicitudVales s
+    WHERE s.IdAutomovil = %s
+      AND s.IdTicketCierre IS NULL
+      AND s.Estatus IN ('APROBADO', 'GENERADO')
+      AND NOT EXISTS (SELECT 1 FROM HUB_OxxoGasTickets t
+                      WHERE t.IdSolicitudVale = s.Id)
+    ORDER BY s.FechaSolicitud DESC, s.Id DESC
+"""
+
+MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun",
+                "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def _fecha_corta(valor):
+    """Fecha del vale en el resumen: «26 nov 2026»."""
+    if isinstance(valor, str):
+        return valor[:10]
+    try:
+        return f"{valor.day} {MESES_CORTOS[valor.month - 1]} {valor.year}"
+    except (AttributeError, TypeError, IndexError):
+        return str(valor or "")
+
+
+def _dinero(valor):
+    """Monto del vale en el resumen: «$500.00»."""
+    try:
+        return f"${float(valor or 0):,.2f}"
+    except (TypeError, ValueError):
+        return "$0.00"
+
+
+def _vale_abierto(id_vehiculo, conn=None):
+    """Vale APROBADO/GENERADO del vehículo que aún no tiene ticket, o None."""
+    try:
+        conexion = conn if conn is not None else _conexion()
+        with conexion.cursor(as_dict=True) as cur:
+            cur.execute(SQL_VALE_ABIERTO, (int(id_vehiculo),))
+            return cur.fetchone()
+    except Exception as exc:
+        _log(f"no se pudo buscar un vale abierto del vehículo "
+             f"{id_vehiculo}: {exc}")
         return None
 
 
@@ -477,25 +575,43 @@ def _preparar(usuario, datos, conn):
 
     Devuelve None si todo está en orden o el texto del problema. Es el punto
     donde se explica lo que la app diría con un 400: sin vehículo asignado o
-    con un vale que no existe no se guarda nada.
+    con un vale que no existe no se guarda nada. Si no se dictó vale, deja
+    propuesto el más reciente del vehículo que siga abierto; el vínculo se
+    confirma con el «sí» del resumen, igual que el resto del ticket.
     """
     if not datos.get("vehiculo"):
         vehiculo = _vehiculo(_id_usuario(usuario), conn)
         if not vehiculo:
             return TEXTO_SIN_VEHICULO
         datos["vehiculo"] = vehiculo
+    if not datos.get("vale"):
+        # Nadie dictó vale: se propone el del vehículo que sigue abierto. No se
+        # vincula aquí; se pinta en el resumen y solo el «sí» lo confirma.
+        candidato = _vale_abierto((datos["vehiculo"] or {}).get("id"), conn)
+        if candidato and candidato.get("Id"):
+            datos["vale"] = int(candidato["Id"])
+            datos["vale_propuesto"] = {
+                "id": int(candidato["Id"]),
+                "monto": candidato.get("MontoUnit"),
+                "fecha": candidato.get("FechaSolicitud"),
+                "estatus": str(candidato.get("Estatus") or "").strip(),
+            }
     if datos.get("vale"):
-        fila = _vale_db(datos["vale"], conn)
-        if not fila:
-            return TEXTO_SIN_VALE.format(vale=datos["vale"])
-        auto = fila.get("IdAutomovil") if isinstance(fila, dict) else None
-        try:
-            ajeno = auto not in (None, "") and int(auto) != int(
-                datos["vehiculo"].get("id"))
-        except (TypeError, ValueError):
-            ajeno = False
-        if ajeno:
-            return TEXTO_VALE_OTRO.format(vale=datos["vale"])
+        propuesto = datos.get("vale_propuesto") or {}
+        # El propuesto salió de `_vale_abierto` hace un momento, ya filtrado
+        # por vehículo, estatus y sin ticket: solo se revalida el dictado.
+        if str(propuesto.get("id")) != str(datos["vale"]):
+            fila = _vale_db(datos["vale"], conn)
+            if not fila:
+                return TEXTO_SIN_VALE.format(vale=datos["vale"])
+            auto = fila.get("IdAutomovil") if isinstance(fila, dict) else None
+            try:
+                ajeno = auto not in (None, "") and int(auto) != int(
+                    datos["vehiculo"].get("id"))
+            except (TypeError, ValueError):
+                ajeno = False
+            if ajeno:
+                return TEXTO_VALE_OTRO.format(vale=datos["vale"])
     return None
 
 
@@ -510,17 +626,38 @@ def _leer_foto(datos, adjunto):
     ruta = str(adjunto.get("ruta") or "").strip()
     if not ruta:
         return datos
-    try:
-        import wa_ocr
-        leido = wa_ocr.extraer(ruta)
-    except Exception as exc:
-        _log(f"sin OCR del ticket: {exc}")
-        return datos
+    leido = _ocr(ruta)
     if leido.get("folio") and not datos.get("folio"):
         datos["folio"] = leido["folio"]
     if leido.get("estacion") and not datos.get("estacion"):
         datos["estacion"] = leido["estacion"]
     return datos
+
+
+def _reintentar_ocr(datos):
+    """
+    Vuelve a leer la misma foto guardada y completa lo que falte.
+
+    Devuelve `(datos, encontrado)`. No pide otra foto ni toca el estado: el
+    flujo decide después qué preguntar con `_avanzar`.
+    """
+    adjunto = datos.get("adjunto") or {}
+    if not _imagen(adjunto):
+        return datos, False
+    ruta = str(adjunto.get("ruta") or "").strip()
+    if not ruta:
+        return datos, False
+    leido = _ocr(ruta)
+    encontrado = False
+    for campo in ("folio", "estacion"):
+        if datos.get(campo):
+            continue            # lo que ya se dijo a mano no se pisa
+        valor = _texto(leido.get(campo), MAX_FOLIO if campo == "folio"
+                       else MAX_ESTACION)
+        if valor:
+            datos[campo] = valor
+            encontrado = True
+    return datos, encontrado
 
 
 def _avanzar(estado, usuario, datos, conn):
@@ -562,7 +699,19 @@ def _continuar(estado, usuario, texto, norm, adjunto, conn):
         datos["adjunto"] = _adjunto_limpio(adjunto)
         datos = _leer_foto(datos, adjunto)
 
-    datos.update(_leer_datos(texto))
+    dicho = _leer_datos(texto)
+    datos.update(dicho)
+    if dicho.get("vale"):
+        # Un vale dictado manda: la propuesta automática deja de aplicar.
+        datos.pop("vale_propuesto", None)
+
+    if _quiere_reintentar(norm) and estado.get("paso") in (
+            PASO_FOTO, PASO_FOLIO, PASO_ESTACION):
+        if not (datos.get("adjunto") or {}).get("ruta"):
+            return TEXTO_REINTENTAR_SIN_FOTO
+        datos, encontrado = _reintentar_ocr(datos)
+        aviso = "" if encontrado else TEXTO_REINTENTAR_FALLO + "\n\n"
+        return aviso + _avanzar(estado, usuario, datos, conn)
 
     # Si el bot acaba de pedir la estación, lo que llega es la estación: nadie
     # escribe «estación PEMEX» después de que se la pidieron.

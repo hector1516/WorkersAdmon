@@ -5,6 +5,8 @@ Lo que se vigila:
 
   · que el flujo pida el monto cuando falta;
   · que proponga el vehículo asignado y pida confirmación;
+  · que un vehículo dicho por placa/modelo se confirme antes de usarlo y que
+    la ambigüedad pida la placa;
   · que muestre el resumen y solo con «sí» inserte;
   · que el INSERT lleve el `IdSolicitante` de quien escribe y el estado de
     Field (`PENDIENTE`, o `APROBADO` si pasan los criterios);
@@ -62,6 +64,7 @@ class ValesSolicitudWa(unittest.TestCase):
         self.aprobados = []
         self.avisados = []
         self.vehiculo = dict(VEHICULO)
+        self.candidatos = []
         self.cliente = dict(CLIENTE)
         self.previo = None
         self.saldo = 5000.0
@@ -73,6 +76,8 @@ class ValesSolicitudWa(unittest.TestCase):
         self.doblar(wa_vales_solicitud, "_escribir_estado", self._escribir_estado)
         self.doblar(wa_vales_solicitud, "_vehiculo",
                     lambda id_usuario, conn=None: self.vehiculo)
+        self.doblar(wa_vales_solicitud, "_buscar_vehiculos",
+                    lambda texto, conn=None: list(self.candidatos))
         self.doblar(wa_vales_solicitud, "_cliente", self._cliente)
         self.doblar(wa_vales_solicitud, "_vale_hoy",
                     lambda id_automovil, conn=None: self.previo)
@@ -260,6 +265,61 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertEqual(self.insertados, [])
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CANCELADO)
         self.assertFalse(wa_vales_solicitud.cancelar(CHAT))
+
+    # ── vehículo dicho por la persona ───────────────────────────────────────
+    def test_vehiculo_por_placa_se_confirma_antes_de_usarlo(self):
+        self.candidatos = [{"id": 21, "marca": "Ford Ranger",
+                            "placas": "XYZ-987"}]
+        respuesta = self.atender("solicitar vale vehiculo: XYZ-987")
+        self.assertIn("Ford Ranger", respuesta)
+        self.assertIn("XYZ-987", respuesta)
+        self.assertIn("correcto", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["espera"],
+                         "confirmar_vehiculo")
+        self.assertEqual(self.insertados, [])
+
+        respuesta = self.atender("sí")
+        self.assertIn("cliente", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["vehiculo"]["id"], 21)
+        self.assertNotEqual(self.estado["datos"]["vehiculo"]["id"],
+                            VEHICULO["id"])
+
+    def test_vehiculo_confirmado_es_el_del_vale(self):
+        self.candidatos = [{"id": 21, "marca": "Ford Ranger",
+                            "placas": "XYZ-987"}]
+        self.atender("solicitar vale vehiculo: XYZ-987")
+        self.atender("sí")
+        self.atender("Cementos del Norte")
+        self.atender("sí")
+        self.atender("Mantenimiento de planta")
+        self.atender("sí")
+        self.assertEqual(len(self.insertados), 1)
+        self.assertEqual(self.insertados[0]["vehiculo"]["id"], 21)
+
+    def test_vehiculo_ambiguo_pide_la_placa(self):
+        self.candidatos = [{"id": 21, "marca": "Ford Ranger", "placas": "AAA"},
+                           {"id": 22, "marca": "Ford F150", "placas": "BBB"}]
+        respuesta = self.atender("solicitar vale vehiculo: Ford")
+        self.assertIn("varios vehículos", respuesta.lower())
+        self.assertIn("placa", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["espera"], "vehiculo")
+        self.assertEqual(self.insertados, [])
+
+    def test_sin_asignado_una_placa_valida_sirve(self):
+        self.vehiculo = None
+        self.candidatos = [{"id": 21, "marca": "Ford Ranger",
+                            "placas": "XYZ-987"}]
+        respuesta = self.atender("solicitar vale vehiculo: XYZ-987")
+        self.assertIn("correcto", respuesta.lower())
+        respuesta = self.atender("sí")
+        self.assertIn("cliente", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["vehiculo"]["id"], 21)
+
+    def test_vehiculo_desconocido_cae_al_asignado(self):
+        respuesta = self.atender("solicitar vale vehiculo: NOPE-000")
+        self.assertIn("Nissan NP300", respuesta)
+        self.assertIn("cliente", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["vehiculo"], VEHICULO)
 
     # ── lo que no se guarda ─────────────────────────────────────────────────
     def test_sin_vehiculo_asignado_explica_y_no_guarda(self):

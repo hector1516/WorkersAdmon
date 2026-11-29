@@ -1,6 +1,6 @@
 <script>
 	import { onMount } from 'svelte';
-	import { get, post } from '../lib/api.js';
+	import { get, post, del } from '../lib/api.js';
 	import { plural } from '../lib/texto.js';
 	import Badge from '../lib/components/Badge.svelte';
 	import Button from '../lib/components/Button.svelte';
@@ -16,7 +16,8 @@
 	// interruptores de Volt siguen en Configuración; aquí solo se revisa.
 	const AREAS = [
 		{ id: 'preguntas', label: 'Preguntas', icono: 'chat' },
-		{ id: 'metricas', label: 'Métricas', icono: 'activity' }
+		{ id: 'metricas', label: 'Métricas', icono: 'activity' },
+		{ id: 'clientes', label: 'Clientes', icono: 'users' }
 	];
 
 	const PERIODOS = [7, 14, 30];
@@ -34,6 +35,16 @@
 	let metricas = $state(null);
 	let cargandoMetricas = $state(false);
 	let errorMetricas = $state('');
+	let archivos = $state(null);
+
+	// Clientes: el bot identifica a quien escribe por su teléfono. La lista es
+	// corta y se administra a mano: alta por teléfono y eliminación.
+	let clientes = $state([]);
+	let cargandoClientes = $state(false);
+	let errorClientes = $state('');
+	let guardandoCliente = $state(false);
+	let quitandoCliente = $state('');
+	let nuevo = $state({ id_cliente: '', telefono: '', contacto: '' });
 
 	function fechaCorta(iso) {
 		if (!iso) return '';
@@ -73,8 +84,65 @@
 		} catch (e) {
 			errorMetricas = e.message;
 			metricas = null;
-		} finally {
+		}
+		try {
+			archivos = await get('/bot/archivos');
+		} catch {
+			archivos = null;
+		}
+		finally {
 			cargandoMetricas = false;
+		}
+	}
+
+	async function cargarClientes() {
+		cargandoClientes = true;
+		errorClientes = '';
+		try {
+			const datos = await get('/bot/clientes');
+			clientes = datos?.items || [];
+		} catch (e) {
+			errorClientes = e.message;
+			clientes = [];
+		} finally {
+			cargandoClientes = false;
+		}
+	}
+
+	async function vincularCliente() {
+		if (guardandoCliente) return;
+		guardandoCliente = true;
+		errorClientes = '';
+		try {
+			const datos = await post('/bot/clientes', {
+				id_cliente: nuevo.id_cliente.trim(),
+				telefono: nuevo.telefono.trim(),
+				contacto: nuevo.contacto.trim()
+			});
+			nuevo = { id_cliente: '', telefono: '', contacto: '' };
+			aviso = `Cliente vinculado: ${datos?.item?.nombre || datos?.item?.id}.`;
+			await cargarClientes();
+		} catch (e) {
+			errorClientes = e.message;
+		} finally {
+			guardandoCliente = false;
+		}
+	}
+
+	async function quitarCliente(c) {
+		if (quitandoCliente) return;
+		quitandoCliente = c.telefono;
+		errorClientes = '';
+		try {
+			await del(`/bot/clientes/${encodeURIComponent(c.id)}?telefono=${encodeURIComponent(c.telefono)}`);
+			clientes = clientes.filter(
+				(x) => !(x.id === c.id && x.telefono === c.telefono)
+			);
+			aviso = 'Vínculo eliminado.';
+		} catch (e) {
+			errorClientes = e.message;
+		} finally {
+			quitandoCliente = '';
 		}
 	}
 
@@ -83,6 +151,7 @@
 		area = id;
 		aviso = '';
 		if (id === 'metricas' && !metricas) cargarMetricas();
+		if (id === 'clientes') cargarClientes();
 	}
 
 	function periodo(valor) {
@@ -115,6 +184,7 @@
 
 	async function reintentar() {
 		if (area === 'metricas') await cargarMetricas();
+		else if (area === 'clientes') await cargarClientes();
 		else await cargar();
 	}
 
@@ -250,7 +320,7 @@
 				{/if}
 			</Card>
 		{/if}
-	{:else}
+	{:else if area === 'metricas'}
 		<Toast tipo="err" mensaje={errorMetricas} oncerrar={() => (errorMetricas = '')} />
 
 		{#if cargandoMetricas}
@@ -326,6 +396,27 @@
 				{/if}
 			</div>
 
+			{#if archivos}
+				<Card
+					titulo="Buscador de archivos"
+					sub={archivos.disponible
+						? `${archivos.total} archivos indexados`
+						: 'Índice todavía no disponible'}
+				>
+					{#if archivos.disponible}
+						<p class="bot__nota">
+							Última actualización: {String(archivos.generado || '')
+								.slice(0, 16).replace('T', ' ') || 'sin fecha'}
+						</p>
+					{:else}
+						<p class="bot__nota">
+							El worker del índice aún no termina; la búsqueda de archivos
+							responde vacío mientras tanto.
+						</p>
+					{/if}
+				</Card>
+			{/if}
+
 			<Card titulo="Preguntas por día" sub={`${primerDia} a ${ultimoDia}`}>
 				<ChartBars datos={barras} etiqueta="Preguntas por día" alto="140px" />
 				<div class="bot__eje">
@@ -356,6 +447,117 @@
 				{/if}
 			</Card>
 		{/if}
+	{:else}
+		<Toast tipo="err" mensaje={errorClientes} oncerrar={() => (errorClientes = '')} />
+
+		<Card
+			titulo="Vincular un teléfono"
+			sub="El bot usará este número para reconocer al cliente sin preguntarle quién es"
+		>
+			<form class="bot__form" onsubmit={(ev) => {
+				ev.preventDefault();
+				vincularCliente();
+			}}>
+				<div class="bot__campo">
+					<label class="bot__label" for="cliente-id">Id del cliente</label>
+					<input
+						class="input"
+						id="cliente-id"
+						placeholder="Ej. 0123"
+						required
+						bind:value={nuevo.id_cliente}
+					/>
+				</div>
+				<div class="bot__campo">
+					<label class="bot__label" for="cliente-tel">Teléfono</label>
+					<input
+						class="input"
+						id="cliente-tel"
+						type="tel"
+						placeholder="8123211516 o +52 1 81 2321 1516"
+						required
+						bind:value={nuevo.telefono}
+					/>
+				</div>
+				<div class="bot__campo">
+					<label class="bot__label" for="cliente-contacto">Contacto</label>
+					<input
+						class="input"
+						id="cliente-contacto"
+						placeholder="Nombre de quien escribe (opcional)"
+						bind:value={nuevo.contacto}
+					/>
+				</div>
+				<div class="bot__acciones">
+					<Button
+						variant="primary"
+						icono="plus"
+						tipo="submit"
+						disabled={guardandoCliente}
+					>
+						Vincular
+					</Button>
+				</div>
+			</form>
+		</Card>
+
+		<Card
+			titulo="Clientes vinculados"
+			sub={plural(clientes.length, 'teléfono vinculado', 'teléfonos vinculados')}
+		>
+			{#if cargandoClientes}
+				{#each [1, 2, 3] as n (n)}
+					<div class="bot__skel">
+						<Skeleton alto="18px" ancho="30%" />
+					</div>
+				{/each}
+			{:else if clientes.length === 0}
+				<Empty
+					icono="users"
+					titulo="Sin teléfonos vinculados"
+					texto="Cuando vincules un número, el bot reconocerá al cliente al escribirle."
+				/>
+			{:else}
+				<div class="table-wrap">
+					<table class="table">
+						<thead>
+							<tr>
+								<th>Cliente</th>
+								<th>Teléfono</th>
+								<th>Contacto</th>
+								<th class="hide-sm">Actualizado</th>
+								<th aria-label="Acciones"></th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each clientes as c (c.id + c.telefono)}
+								<tr>
+									<td>
+										{c.nombre || c.id}
+										{#if c.nombre}<span class="hint">{c.id}</span>{/if}
+									</td>
+									<td>{c.telefono}</td>
+									<td>{c.contacto || 'Sin contacto'}</td>
+									<td class="hide-sm">{fechaCorta(c.fecha_actualizado)}</td>
+									<td class="actions-cell">
+										<div class="actions">
+											<Button
+												variant="quiet"
+												icono="trash"
+												disabled={quitandoCliente === c.telefono}
+												onclick={() => quitarCliente(c)}
+											>
+												Quitar
+											</Button>
+										</div>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</Card>
 	{/if}
 </div>
 
@@ -419,6 +621,20 @@
 		gap: 8px;
 		margin-top: 10px;
 	}
+	.bot__form {
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: 12px;
+	}
+	.bot__campo {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.bot__campo .bot__label {
+		margin: 0;
+	}
 	.bot__eje {
 		display: flex;
 		justify-content: space-between;
@@ -427,7 +643,16 @@
 		font-size: 12px;
 		color: var(--text-2);
 	}
+	.bot__nota {
+		margin: 0;
+		font-size: 13px;
+		color: var(--text-2);
+	}
 	@media (min-width: 768px) {
+		.bot__form {
+			grid-template-columns: repeat(3, 1fr);
+			align-items: end;
+		}
 		:global(.content:has(.bot)) {
 			display: flex;
 			flex-direction: column;

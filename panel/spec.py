@@ -173,6 +173,11 @@ WORKERS_SPEC = {
            ayuda="Tope de recordatorios de vales por persona, para no insistir "
                  "para siempre. Va uno al día, en un solo mensaje con todos "
                  "sus vales pendientes."),
+        _f("wa_rec_vale_individual", "Un aviso por vale", "bool", "hub_config",
+           clave="wa_rec_vale_individual", default="0",
+           ayuda="Con Sí se manda un mensaje por cada vale pendiente, con "
+                 "folio, monto, fecha y el enlace a Field, en lugar del "
+                 "resumen agrupado. Sigue siendo uno por vale y por día."),
         _f("govale_recordatorio_dias_max", "Días máximos del vale",
            "number", "hub_config", clave="govale_recordatorio_dias_max",
            default=15, min=1, max=365, unidad="días",
@@ -189,6 +194,30 @@ WORKERS_SPEC = {
            valor="lunes a viernes, 09:00-18:30 (hora México)",
            ayuda="Fuera de la ventana no sale nada; el ciclo siguiente lo "
                  "recoge. El resumen del lunes sale sólo entre 09:00 y 09:30."),
+    ],
+    "wa_resumen_diario": [
+        _f("WA_RESUMEN_CICLO_SEG", "Intervalo de revisión", "number", "env",
+           default=300, min=60, max=86400, unidad="seg",
+           ayuda="Cada cuántos segundos revisa si ya es la hora del resumen. "
+                 "La hora es un umbral, no una ventana: 5 min basta."),
+        _f("wa_resumen_activo", "Resumen activo", "bool", "hub_config",
+           clave="wa_resumen_activo", default="1",
+           ayuda="Con No el worker late pero no manda ningún mensaje."),
+        _f("wa_resumen_hora", "Hora del resumen", "text", "hub_config",
+           clave="wa_resumen_hora", default="18:30",
+           ayuda="Hora de México (HH:MM) a partir de la cual sale el resumen "
+                 "del día. Se manda una sola vez al día."),
+        _f("wa_resumen_telefonos", "Teléfonos", "text", "hub_config",
+           clave="wa_resumen_telefonos", default="",
+           ayuda="Números separados por comas. Sin teléfonos no se manda "
+                 "nada y queda en el log del worker."),
+        _f("wa_resumen_ultimo", "Último envío", "readonly", "hub_config",
+           clave="wa_resumen_ultimo",
+           ayuda="Fecha del último resumen enviado; la escribe el worker."),
+        _f("destino", "Destinatarios", "const", "const",
+           valor="solo los teléfonos de wa_resumen_telefonos",
+           ayuda="No usa los destinatarios de otros avisos ni los grupos: es "
+                 "una lista propia para el resumen diario."),
     ],
     "wa_grupo_semana": [
         _f("WA_GRUPO_SEMANA_CICLO_SEG", "Intervalo de revisión", "number",

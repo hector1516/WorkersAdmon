@@ -61,7 +61,7 @@ import random
 import re
 import time
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import quote
 
 from tz_mx import now_mx
@@ -76,6 +76,15 @@ import wa_volt
 
 SITIO = "https://ecc-sa.com.mx"
 MAPA_BASE = "https://maps.google.com/?q="
+
+# Field es donde vive el dato propio del usuario (vales, tickets, reportes y
+# kilometraje); el bot manda el enlace de la pantalla que corresponde.
+FIELD_URL = "https://field.ecc-sa.com.mx"
+
+# Un enlace con la seccion es la mitad de la respuesta: si el dato no se puede
+# leer, se dice y no se inventa nada.
+MENSAJE_CONSULTA_ERROR = ("No pude consultar eso en este momento; "
+                          "intenta más tarde.")
 
 # Mensajes de mas de esto no se intentan entender: se pide un resumen.
 MAX_ENTRADA = 800
@@ -202,11 +211,33 @@ INTENCIONES = {
     "servicios": ("servicio", "servicios", "que hacen", "que ofrecen",
                   "a que se dedican", "catalogo"),
     "canalizar": ("hablar con alguien", "hablar con una persona", "con quien",
-                  "me pasas", "pasame", "asesor", "ejecutivo", "atiende"),
+                  "me pasas", "pasame", "asesor", "ejecutivo", "atiende",
+                  "a quien le hablo", "con quien hablo",
+                  "con quien me comunico", "quien me puede ayudar",
+                  "a quien acudo"),
     "presencia": ("quien esta", "quienes estan", "quien anda", "quienes andan",
                   "quien se encuentra", "quienes se encuentran",
                   "quien esta en la oficina", "quienes estan en la oficina",
                   "hay alguien", "saben quien esta"),
+    # Datos propios: una frase confirmada por el usuario, nunca una suposicion.
+    # Van despues de las acciones en curso (vale, ticket, foto): «solicitar
+    # vale…» no cae aqui porque no trae «mi vale» ni «mi perfil».
+    "perfil": ("quien soy", "mi perfil", "mi puesto", "cual es mi puesto",
+               "que puesto tengo", "mi puesto en la empresa"),
+    "mi_vale": ("mi ultimo vale", "mi ultima solicitud de vale",
+                "estado de mi vale", "estado de mis vales", "estado del vale",
+                "como va mi vale", "como va el vale", "donde esta mi vale",
+                "cuando me dan mi vale", "cuando me dan el vale",
+                "cuando me das mi vale", "mi vale ya esta", "ya esta mi vale",
+                "ya me dieron mi vale", "mi vale ya salio",
+                "mi vale esta listo"),
+    "mi_ticket": ("mi ultimo ticket", "estado de mi ticket", "mi ticket",
+                  "como va mi ticket", "donde esta mi ticket"),
+    # Sinonimos que `wa_consultas` no detecta («kilometraje», «odometro»): el
+    # texto lo sigue escribiendo `wa_consultas`, aqui solo se dispara.
+    "kilometros": ("kilometraje", "odometro", "cuanto llevo de km",
+                  "cuanto llevo de kilometraje", "cuanto llevo recorrido",
+                  "km recorridos", "kilometros recorridos"),
     "saludo": ("hola", "buen dia", "buenos dias", "buenas tardes",
                "buenas noches", "buenas", "que tal", "quien eres",
                "quien habla", "informes", "ayuda"),
@@ -248,8 +279,13 @@ MENU_INTERNO = (
     "- Vale: «solicitar vale para Hussmann proyecto HiPot»\n"
     "- Vales pendientes: «mis vales pendientes»\n"
     "- Reportes: «mi último reporte» o «mis reportes»\n"
+    "- Reporte nuevo: «nuevo reporte para Hussmann»\n"
+    "- Cerrar reporte: «cerrar reporte RS-00114»\n"
+    "- Firma: «manda la firma del reporte RS-00114»\n"
+    "- Remisiones: «remisión RM-...» o «nueva remisión»\n"
+    "- Asistencia: «justificar falta de ayer por consulta médica»\n"
     "- Tickets: manda la foto del ticket o «mis tickets»\n"
-    "- Kilómetros: manda el número del odómetro o «mis kilómetros del mes»\n"
+    "- Kilómetros: manda el número o una foto del tablero\n"
     "- Pendientes: «qué me falta hoy»\n"
     "- Cotizaciones: «cotización 1329» (solo autorizados)\n"
     "- Archivos: «busca el manual del PLC»\n"
@@ -983,6 +1019,227 @@ def _respuesta_lectura(lectura, persona, kb, conn=None):
     return texto
 
 
+# ─── Datos propios en una frase (sin IA) ─────────────────────────────────────
+#
+# «Mi último vale», «mi último ticket», «mi perfil» y «estado del reporte
+# RS-00114» se contestan con una consulta directa, no con una llamada a la IA.
+# Son frases completas y confirmadas por el dueño: ninguna es una respuesta
+# posible de una accion en curso (por eso `pide_otra_consulta` las reconoce y
+# cancela la accion, igual que hace con la busqueda de archivos).
+#
+# Todo esto es del usuario que escribe: el filtro por `IdSolicitante` /
+# `IdUsuario` va en el SQL, no en el texto, y es lo que impide que alguien vea
+# el reporte ajeno pidiendo el folio.
+
+MESES = ("ene", "feb", "mar", "abr", "may", "jun",
+         "jul", "ago", "sep", "oct", "nov", "dic")
+
+SQL_VALE_ULTIMO = """
+    SELECT TOP 1 v.Id, v.FechaSolicitud, v.MontoUnit, v.Estatus,
+                 v.FechaAprobado
+    FROM HUB_SolicitudVales v
+    WHERE v.IdSolicitante = %s
+    ORDER BY v.FechaSolicitud DESC, v.Id DESC
+"""
+
+SQL_TICKET_ULTIMO = """
+    SELECT TOP 1 FolioTicket, Descripcion, FechaRegistro, Estacion
+    FROM HUB_OxxoGasTickets
+    WHERE IdUsuario = %s
+    ORDER BY FechaRegistro DESC, Id DESC
+"""
+
+SQL_REPORTE_FOLIO = """
+    SELECT TOP 1 r.IdReporte, r.Folio, r.Fecha, r.Cliente, r.Estatus
+    FROM ReportesServicio r
+    JOIN ReportesServicioTecnicos t ON t.IdReporte = r.IdReporte
+    WHERE t.IdUsuario = %s AND r.Folio = %s AND ISNULL(r.Eliminado, 0) = 0
+    ORDER BY r.Fecha DESC, r.IdReporte DESC
+"""
+
+# `Puesto` es de la migracion 0045 de Admon. Si esa columna no esta, se
+# pregunta solo el nombre: el perfil se contesta igual y no se inventa el
+# puesto.
+SQL_PERFIL = """
+    SELECT TOP 1 u.Nombre, u.Puesto
+    FROM HUB_Users u
+    WHERE u.Id = %s
+"""
+
+SQL_PERFIL_SIN_PUESTO = """
+    SELECT TOP 1 u.Nombre
+    FROM HUB_Users u
+    WHERE u.Id = %s
+"""
+
+
+def _fecha_dato(valor):
+    """Fecha corta del dato («26 nov 2026»), o el texto si no parsea."""
+    if isinstance(valor, datetime):
+        momento = valor
+    elif isinstance(valor, date):
+        momento = datetime(valor.year, valor.month, valor.day)
+    else:
+        texto = str(valor or "").strip()
+        momento = None
+        for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                momento = datetime.strptime(texto[:19], formato)
+                break
+            except ValueError:
+                continue
+        if momento is None:
+            return texto or "sin fecha"
+    return f"{momento.day} {MESES[momento.month - 1]} {momento.year}"
+
+
+def _dinero(valor):
+    try:
+        return f"${float(valor or 0):,.2f}"
+    except (TypeError, ValueError):
+        return "$0.00"
+
+
+def _folio_reporte(norm):
+    """
+    Folio `RS-00114` del mensaje, o "" si no pide un reporte por folio.
+
+    Se arma con los digitos que escribio la persona (rellenados a 5, que es el
+    formato de `ReportesServicio.Folio`); el filtro de dueño lo pone el SQL.
+    """
+    if not _contiene(norm, ("reporte", "reportes")):
+        return ""
+    m = re.search(r"\brs[\s\-]*(\d{1,6})\b", norm)
+    if not m:
+        return ""
+    return "RS-" + m.group(1).zfill(5)
+
+
+def _pregunta_cuando(norm):
+    """True si pregunta por una fecha («cuándo me dan mi vale»)."""
+    return _contiene(norm, ("cuando", "que dia", "que fecha"))
+
+
+def _es_consulta_datos_propios(norm):
+    """True si el mensaje pide un dato propio con una frase especifica."""
+    return bool(_folio_reporte(norm)
+                or _contiene(norm, INTENCIONES["perfil"])
+                or _contiene(norm, INTENCIONES["mi_ticket"])
+                or _contiene(norm, INTENCIONES["mi_vale"])
+                or _contiene(norm, INTENCIONES["kilometros"]))
+
+
+def _respuesta_vale_propio(persona, norm, conn):
+    """Su ultimo vale, con folio, monto, fecha, estatus y enlace."""
+    fila = _una(conn, SQL_VALE_ULTIMO, (persona.get("id"),))
+    if not fila:
+        return "No tienes vales registrados a tu nombre."
+    try:
+        folio = f"VL-{int(fila[0]):05d}"
+    except (TypeError, ValueError):
+        folio = "(sin folio)"
+    estatus = str(fila[3] or "").strip() or "sin estatus"
+    texto = (f"Tu último vale: {folio} · {_dinero(fila[2])} · "
+             f"solicitado el {_fecha_dato(fila[1])} · Estatus: {estatus}.")
+    aprobado = fila[4] if len(fila) > 4 else None
+    if aprobado:
+        texto += f" Aprobado el {_fecha_dato(aprobado)}."
+    elif _pregunta_cuando(norm):
+        texto += " No tengo registrada una fecha de entrega."
+    return texto + f"\nVer en Field: {FIELD_URL}/vales"
+
+
+def _respuesta_ticket_propio(persona, conn):
+    """Su ultimo ticket de OxxoGas, con folio, fecha, estacion y enlace."""
+    fila = _una(conn, SQL_TICKET_ULTIMO, (persona.get("id"),))
+    if not fila:
+        return "No tienes tickets de OxxoGas registrados."
+    folio = str(fila[0] or "").strip() or "(sin folio)"
+    texto = f"Tu último ticket: {folio} · {_fecha_dato(fila[2])}"
+    estacion = str(fila[3] or "").strip()
+    if estacion:
+        texto += f" · Estación {estacion}"
+    texto += "."
+    descripcion = str(fila[1] or "").strip()
+    if descripcion:
+        texto += f" {descripcion}."
+    return texto + f"\nVer en Field: {FIELD_URL}/tickets"
+
+
+def _respuesta_reporte_folio(persona, folio, conn):
+    """
+    Reporte por folio, solo si es suyo (`ReportesServicioTecnicos`). Si el
+    folio es de otra persona, la respuesta es la misma que si no existiera:
+    asi no se confirma que existe.
+    """
+    fila = _una(conn, SQL_REPORTE_FOLIO, (persona.get("id"), folio))
+    if not fila:
+        return f"No encontré el reporte {folio} a tu nombre."
+    texto = (f"Reporte {str(fila[1] or folio).strip()} · "
+             f"{_fecha_dato(fila[2])} · "
+             f"{str(fila[3] or '').strip() or 'sin cliente'} · "
+             f"Estatus: {str(fila[4] or '').strip() or 'sin estatus'}.")
+    return texto + f"\nÁbrelo en Field: {FIELD_URL}/reportes/{int(fila[0])}"
+
+
+def _respuesta_perfil(persona, conn):
+    """Su nombre y su puesto (y su WhatsApp, que ya es publico para el bot)."""
+    try:
+        fila = _una(conn, SQL_PERFIL, (persona.get("id"),))
+    except Exception as exc:
+        print(f"[wa_bot] perfil sin la columna Puesto: {exc}")
+        fila = _una(conn, SQL_PERFIL_SIN_PUESTO, (persona.get("id"),))
+        fila = (fila[0], "") if fila else None
+    if not fila:
+        # La configuracion del bot ya trae el nombre: se usa y no se inventa.
+        fila = (persona.get("nombre"), "")
+    nombre = str(fila[0] or "").strip() or "sin nombre"
+    puesto = str(fila[1] or "").strip()
+    texto = f"Eres {nombre}."
+    texto += f" Puesto: {puesto}." if puesto else " Puesto: no registrado."
+    telefono = str(persona.get("telefono") or "").strip()
+    if telefono:
+        texto += f" WhatsApp: {telefono}."
+    return texto
+
+
+def _respuesta_kilometraje(conn, usuario_id):
+    """
+    Kilometraje por los sinonimos que `wa_consultas` no reconoce
+    («kilometraje», «odometro»). El texto no se reescribe aqui: se pide la
+    consulta canonica, para que haya una sola definicion del recorrido.
+    """
+    return wa_consultas.responder("kilometros", usuario_id, conn=conn)
+
+
+def _respuesta_datos_propios(norm, persona, conn, permitido=True):
+    """
+    Contesta un dato propio pedido con una frase concreta, o None si el
+    mensaje no es una de esas frases. Sin `permitido` (kb inyectado y sin
+    conexion) no se toca la base: es el contrato del motor.
+    """
+    if not persona or not permitido:
+        return None
+    if not _es_consulta_datos_propios(norm):
+        return None
+    try:
+        if conn is None:
+            conn = _conexion()
+        folio = _folio_reporte(norm)
+        if folio:
+            return _respuesta_reporte_folio(persona, folio, conn)
+        if _contiene(norm, INTENCIONES["perfil"]):
+            return _respuesta_perfil(persona, conn)
+        if _contiene(norm, INTENCIONES["mi_ticket"]):
+            return _respuesta_ticket_propio(persona, conn)
+        if _contiene(norm, INTENCIONES["mi_vale"]):
+            return _respuesta_vale_propio(persona, norm, conn)
+        return _respuesta_kilometraje(conn, persona.get("id"))
+    except Exception as exc:
+        print(f"[wa_bot] consulta propia: {exc}")
+        return MENSAJE_CONSULTA_ERROR
+
+
 # ─── Humor ───────────────────────────────────────────────────────────────────
 
 def _elegir_chiste():
@@ -1514,6 +1771,10 @@ def pide_otra_consulta(texto):
         return True
     if _contiene(norm, FRASES_OTRA_CONSULTA):
         return True
+    # «mi último vale», «mi perfil», «estado del reporte RS-00114»: son
+    # consultas, no la respuesta que la accion en curso esta esperando.
+    if _es_consulta_datos_propios(norm):
+        return True
     return False
 
 
@@ -1604,6 +1865,16 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     persona = _identificar(telefono, kb)
     nombre = _nombre_pila(persona.get("nombre")) if persona else ""
 
+    # Cliente identificado por su teléfono (HUB_ClientesWhatsapp). Solo cambia
+    # el trato: no se le abre ninguna consulta interna ni dato de la empresa.
+    cliente = None
+    if not persona and con_base:
+        try:
+            import wa_clientes
+            cliente = wa_clientes.por_telefono(telefono, conn)
+        except Exception as exc:
+            print(f"[wa_bot] sin identificación de cliente: {exc}")
+
     # Un mensaje enorme no se intenta interpretar: se pide un resumen.
     if len(crudo) > MAX_ENTRADA:
         if nombre:
@@ -1681,6 +1952,18 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
         otro = _persona_ajena_vales(norm, persona, kb)
         if otro is not None:
             return _respuesta_vales_ajenos(persona, otro, kb, conn)
+
+        # Un dato concreto pedido con una frase propia («mi último vale»,
+        # «mi perfil», «estado del reporte RS-00114», «kilometraje») se contesta
+        # con el registro y su enlace. Va antes de `wa_consultas` porque esa
+        # contesta listas; aqui se pide un registro. Y va despues de los vales
+        # ajenos, que son el unico caso de privacidad de otro usuario.
+        propio = _respuesta_datos_propios(norm, persona, conn,
+                                          permitido=con_base)
+        if propio:
+            return _con_humor(propio, persona, norm, _tema(norm),
+                              obtener=obtener)
+
         consulta = wa_consultas.responder(norm, persona.get("id"), conn=conn)
         if consulta:
             return _con_humor(consulta, persona, norm, _tema(norm),
@@ -1734,6 +2017,10 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     elif persona and _contiene(norm, INTENCIONES["saludo"]):
         cuerpo = _saludo_registrado(nombre)
     elif _contiene(norm, INTENCIONES["saludo"]):
+        if cliente:
+            contacto = str(cliente.get("contacto") or cliente.get("nombre") or "").strip()
+            return (f"Buen día{f', {contacto}' if contacto else ''}. Soy Volt, "
+                    "el asistente de ECCSA. ¿En qué te puedo ayudar?")
         return _saludo_desconocido()      # desconocido: formal y sin chiste
     elif tema:
         ia = _respuesta_ia(crudo, persona, chat_id, conn,

@@ -9,6 +9,8 @@ Lo que se vigila:
   · que el `IdUsuario` sea el de quien escribe (resuelto por teléfono);
   · que «no» cancele sin insertar;
   · que un folio ya registrado hoy no se duplique;
+  · que el vale abierto del vehículo se proponga y solo se vincule con «sí»;
+  · que «reintentar» vuelva a leer la MISMA foto guardada;
   · que un desconocido nunca entre;
   · que un adjunto de más de 10 MB o que no es imagen se rechace.
 
@@ -63,6 +65,7 @@ class AccionesWa(unittest.TestCase):
         self.previo = None
         self.vehiculo = dict(VEHICULO)
         self.vale = None
+        self.vale_abierto = None
         self.conexion = ConexionFalsa()
         self._guardados = []
         self.doblar(wa_acciones, "_conexion", lambda: self.conexion)
@@ -72,6 +75,9 @@ class AccionesWa(unittest.TestCase):
                     lambda id_usuario, conn=None: self.vehiculo)
         self.doblar(wa_acciones, "_vale_db",
                     lambda vale_id, conn=None: self.vale)
+        self.doblar(wa_acciones, "_vale_abierto",
+                    lambda id_vehiculo, conn=None: self.vale_abierto)
+        self.doblar(wa_acciones, "_ocr", lambda ruta: {})
         self.doblar(wa_acciones, "_folio_hoy",
                     lambda folio, id_usuario, conn=None: self.previo)
         self.doblar(wa_acciones, "_marcar_usado", lambda *a, **k: True)
@@ -227,6 +233,74 @@ class AccionesWa(unittest.TestCase):
         respuesta = self.atender("PEMEX Constitución")
         self.assertIn("otro vehículo", respuesta)
         self.assertEqual(self.insertados, [])
+
+    # ── vale abierto del vehículo ───────────────────────────────────────────
+    def _vale_abierto(self):
+        return {"Id": 12, "IdAutomovil": VEHICULO["id"], "IdCliente": "C1",
+                "MontoUnit": 500, "FechaSolicitud": datetime(2026, 11, 26),
+                "Estatus": "GENERADO"}
+
+    def test_propone_el_vale_abierto_en_el_resumen(self):
+        self.vale_abierto = self._vale_abierto()
+        respuesta = self.hasta_resumen()
+        self.assertIn("Vale: #12", respuesta)
+        self.assertIn("$500.00", respuesta)
+        self.assertIn("26 nov 2026", respuesta)
+        self.assertIn("se vincula", respuesta)
+        self.assertEqual(self.insertados, [])
+
+    def test_solo_con_si_se_vincula_el_vale_propuesto(self):
+        self.vale_abierto = self._vale_abierto()
+        self.hasta_resumen()
+        self.assertEqual(self.insertados, [])
+        self.atender("sí")
+        self.assertEqual(len(self.insertados), 1)
+        self.assertEqual(self.insertados[0]["id_solicitud_vale"], 12)
+
+    def test_sin_vale_abierto_no_propone_ninguno(self):
+        respuesta = self.hasta_resumen()
+        self.assertNotIn("Vale: #", respuesta)
+        self.atender("sí")
+        self.assertIsNone(self.insertados[0]["id_solicitud_vale"])
+
+    def test_un_vale_dictado_manda_sobre_el_propuesto(self):
+        self.vale_abierto = self._vale_abierto()
+        self.vale = {"Id": 88, "IdAutomovil": VEHICULO["id"], "IdCliente": "C1",
+                     "Descripcion": "Gasolina", "Estatus": "GENERADO",
+                     "IdTicketCierre": None}
+        self.atender("registrar ticket")
+        self.atender("folio 12345 vale 88", adjunto=self.foto(), tipo="image")
+        respuesta = self.atender("PEMEX Constitución")
+        self.assertIn("Vale: #88", respuesta)
+        self.assertNotIn("Vale: #12", respuesta)
+        self.atender("sí")
+        self.assertEqual(self.insertados[0]["id_solicitud_vale"], 88)
+
+    # ── reintentar la lectura de la misma foto ──────────────────────────────
+    def test_reintentar_vuelve_a_leer_la_misma_foto(self):
+        lecturas = iter(({}, {"folio": "9876543210",
+                              "estacion": "OxxoGas Central"}))
+        self.doblar(wa_acciones, "_ocr", lambda ruta: next(lecturas, {}))
+        self.atender(adjunto=self.foto(), tipo="image")
+        ruta = self.estado["datos"]["adjunto"]["ruta"]
+        self.assertEqual(self.estado["paso"], wa_acciones.PASO_FOLIO)
+        respuesta = self.atender("reintentar")
+        self.assertIn("Folio: 9876543210", respuesta)
+        self.assertIn("Estación: OxxoGas Central", respuesta)
+        self.assertEqual(self.estado["paso"], wa_acciones.PASO_CONFIRMAR)
+        self.assertEqual(self.estado["datos"]["adjunto"]["ruta"], ruta)
+
+    def test_reintentar_fallido_sigue_pidiendo_el_folio(self):
+        self.atender(adjunto=self.foto(), tipo="image")
+        respuesta = self.atender("reintentar")
+        self.assertIn("No pude leer el folio", respuesta)
+        self.assertEqual(self.estado["paso"], wa_acciones.PASO_FOLIO)
+
+    def test_reintentar_sin_foto_guardada_pide_la_foto(self):
+        self.atender("registrar ticket")
+        respuesta = self.atender("reintentar")
+        self.assertIn("Mándamela de nuevo", respuesta)
+        self.assertEqual(self.estado["paso"], wa_acciones.PASO_FOTO)
 
     # ── lo que no entra ─────────────────────────────────────────────────────
     def test_desconocido_no_entra(self):

@@ -242,6 +242,23 @@ CATALOGO = {
             "por usuario al día. El dedupe vive en HUB_WaRecordatorios "
             "(también los fallos, Ok=0)."),
     },
+    # ── Resumen diario por WhatsApp ──────────────────────────────────────────
+    "wa_resumen_diario": {
+        "desc": "Resumen diario por WhatsApp (vales, reportes y kilómetros)",
+        "cadencia": "cada 5 min · envía desde wa_resumen_hora (18:30)",
+        "app": "WhatsApp",
+        "descripcion": (
+            "A la hora de wa_resumen_hora (18:30 por omisión) manda UN mensaje "
+            "corto con el día: vales solicitados, generados y pendientes de "
+            "comprobante, tickets OxxoGas sin vale, reportes de servicio sin "
+            "firmar, kilómetros de la semana sin registrar y llegadas tarde de "
+            "hoy. Solo a los teléfonos de wa_resumen_telefonos (separados por "
+            "comas); sin teléfonos no manda nada y lo deja en el log. Una vez "
+            "al día: la fecha del último envío vive en HUB_Config "
+            "wa_resumen_ultimo, así que un reinicio no lo repite. Respeta el "
+            "interruptor del canal WhatsApp y wa_resumen_activo=0. Sin emojis; "
+            "incluye enlaces a Field (vales, reportes, kilómetros)."),
+    },
     # ── Crónica semanal con IA del grupo ECCSita ────────────────────────────
     "wa_grupo_semana": {
         "desc": "Crónica semanal con IA del grupo ECCSita",

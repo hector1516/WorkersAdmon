@@ -8,6 +8,8 @@ Lo que se vigila (y por qué):
   · vales: a las 47 h no molesta, a las 49 h sí; un vale de 14 días avisa y
     uno de 16 ya no; un solo mensaje por persona y por día, y nunca más de
     `wa_rec_vale_max` veces por persona;
+  · con `wa_rec_vale_individual`, un aviso por vale con folio, monto, fecha y
+    el enlace a Field, también uno por vale y por día;
   · el resumen del lunes solo sale con datos (sin datos es spam);
   · el índice único del dedupe: dos ciclos el mismo día mandan un solo mensaje;
   · el tope diario por usuario (3) y
@@ -557,6 +559,85 @@ class Dedupe(unittest.TestCase):
         # El siguiente ciclo del mismo día no vuelve a intentarlo.
         _, otra_vez = wr.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
         self.assertEqual(otra_vez, 0)
+
+
+class ValesIndividuales(unittest.TestCase):
+    """`wa_rec_vale_individual`: un aviso accionable por cada vale."""
+
+    def _base(self, individual=True):
+        base = _base_con_hector()
+        if individual:
+            base.config = {"wa_rec_vale_individual": "1"}
+        return base
+
+    def test_sin_la_bandera_sigue_el_resumen_agrupado(self):
+        base = self._base(individual=False)
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO")]
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 1)
+        self.assertNotIn(wr.ENLACE_VALES, envios.llamadas[0][1])
+
+    def test_con_la_bandera_uno_por_vale_con_folio_monto_fecha_y_enlace(self):
+        base = self._base()
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO"),
+                      (13, HECTOR, 750, JUEVES - timedelta(days=2), "GENERADO")]
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 2)
+        textos = [texto for _chat, texto in envios.llamadas]
+        self.assertTrue(any("VL-00012" in t and "$500.00" in t
+                            and "23 nov 2026" in t for t in textos))
+        self.assertTrue(any("VL-00013" in t and "$750.00" in t
+                            for t in textos))
+        for texto in textos:
+            self.assertIn(wr.ENLACE_VALES, texto)
+            self.assertIn("sin comprobante", texto)
+
+    def test_un_aviso_por_vale_y_por_dia(self):
+        base = self._base()
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO")]
+
+        _, primero = wr.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
+        _, segundo = wr.ciclo(ahora=JUEVES.replace(hour=16), conn=base,
+                              enviar=Envios())
+
+        self.assertEqual(primero, 1)
+        self.assertEqual(segundo, 0)
+        self.assertEqual(len(base.recordatorios), 1)
+        self.assertEqual(base.recordatorios[0]["clave"], "v12")
+
+    def test_el_tope_por_vale_no_insiste(self):
+        base = self._base()
+        base.config["wa_rec_vale_max"] = "3"
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO")]
+        for dias in (11, 9, 7):
+            base.recordatorios.append({
+                "tipo": "VALE", "clave": "v12", "uid": HECTOR,
+                "dia": (JUEVES - timedelta(days=dias)).date(),
+                "enviado": JUEVES - timedelta(days=dias),
+                "ok": True, "detalle": "",
+            })
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
+        self.assertEqual(envios.llamadas, [])
+
+    def test_con_comprobante_no_manda_el_individual(self):
+        base = self._base()
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO")]
+        base.tickets = {12}
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
 
 
 if __name__ == "__main__":

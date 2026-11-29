@@ -445,6 +445,73 @@ def _adjunto(datos, usuario):
         return None
 
 
+def _base_lista():
+    """True si hay credenciales de BD (para no consultar en pruebas)."""
+    try:
+        import config_db
+        return bool(str((config_db.load_db_config() or {}).get("password") or "").strip())
+    except Exception:
+        return False
+
+
+def _accion_modulo(datos, usuario, adjunto):
+    """
+    Da un turno a reportes, remisiones y justificaciones de asistencia.
+
+    Los tres comparten el mismo contrato (`pide`, `en_curso`, `atender`). Se
+    prueban antes del ticket para que una foto de un reporte no termine como
+    ticket de OxxoGas. Ningún fallo de un módulo tumba el mensaje.
+    """
+    import importlib
+    texto = datos.get("texto") or ""
+    for nombre in ("wa_reportes", "wa_remisiones", "wa_asistencia_acciones"):
+        try:
+            modulo = importlib.import_module(nombre)
+        except Exception as exc:
+            print(f"[wa_webhook] sin módulo {nombre}: {exc}")
+            continue
+        try:
+            activo = False
+            if hasattr(modulo, "en_curso") and _base_lista():
+                activo = bool(modulo.en_curso(datos["chat_id"]))
+            pide = bool(getattr(modulo, "pide", lambda _t: False)(texto))
+            if not (activo or pide):
+                continue
+            try:
+                respuesta = modulo.atender(datos, persona=usuario,
+                                           adjunto=adjunto)
+            except TypeError:
+                respuesta = modulo.atender(datos, persona=usuario)
+            if respuesta:
+                return respuesta
+        except Exception as exc:
+            print(f"[wa_webhook] {nombre} falló y se ignora: {exc}")
+    return None
+
+
+def _odometro(datos, usuario, adjunto):
+    """Foto con leyenda de kilómetros: lee el tablero y guarda la lectura."""
+    if not adjunto or adjunto.get("error"):
+        return None
+    texto = (datos.get("texto") or "").lower()
+    if not any(p in texto for p in ("km", "kilometr", "odometro", "odómetro")):
+        return None
+    if not str(adjunto.get("mime") or "").startswith("image/"):
+        return None
+    try:
+        import wa_ocr
+        import wa_bot
+        lectura = wa_ocr.extraer_odometro(adjunto.get("ruta"))
+        if not lectura:
+            return ("No pude leer el odómetro en la foto. Escríbeme el número "
+                    "tal como aparece en el tablero.")
+        return wa_bot.responder(datos["chat_id"], datos["telefono"],
+                                str(lectura))
+    except Exception as exc:
+        print(f"[wa_webhook] sin lectura de odómetro: {exc}")
+        return None
+
+
 def _respuesta(datos):
     """
     Arma la respuesta: primero la acción (fase 5), después las reglas.
@@ -461,14 +528,32 @@ def _respuesta(datos):
         import wa_bot
         usuario = wa_acciones.persona(datos.get("telefono"))
         if usuario:
-            # Otra consulta en medio de un ticket: se cancela la acción y el
+            # Otra consulta en medio de una acción: se cancela la acción y el
             # bot contesta lo nuevo. Sin esto, «busca el manual del PLC»
             # terminaba como respuesta del folio o de la foto.
             if wa_bot.pide_otra_consulta(datos.get("texto")):
-                wa_acciones.cancelar(datos["chat_id"])
+                try:
+                    wa_acciones.cancelar(datos["chat_id"])
+                except Exception:
+                    pass
+                if _base_lista():
+                    for modulo in ("wa_reportes", "wa_remisiones",
+                                   "wa_asistencia_acciones"):
+                        try:
+                            import importlib
+                            importlib.import_module(modulo).cancelar(
+                                datos["chat_id"])
+                        except Exception:
+                            pass
                 return wa_bot.responder(datos["chat_id"], datos["telefono"],
                                         datos["texto"]), "bot"
             adjunto = _adjunto(datos, usuario)
+            respuesta = _accion_modulo(datos, usuario, adjunto)
+            if respuesta:
+                return respuesta, "accion"
+            respuesta = _odometro(datos, usuario, adjunto)
+            if respuesta:
+                return respuesta, "accion"
             respuesta = wa_acciones.atender(datos, persona=usuario,
                                             adjunto=adjunto)
             if respuesta:

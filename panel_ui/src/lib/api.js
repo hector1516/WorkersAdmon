@@ -72,3 +72,7 @@ export function get(ruta) {
 export function post(ruta, body = {}) {
 	return request(ruta, { method: 'POST', body });
 }
+
+export function del(ruta) {
+	return request(ruta, { method: 'DELETE' });
+}
