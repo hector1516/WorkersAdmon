@@ -119,6 +119,17 @@ class BotWa(unittest.TestCase):
         self.assertEqual(chistes_en(r), [])
 
     # ── registrado ───────────────────────────────────────────────────────────
+    def test_menu_completo_solo_para_registrados(self):
+        r = self.responder("menú", telefono=REGISTRADO)
+        self.assertIn("solicitar vale", r)
+        self.assertIn("busca el manual del PLC", r)
+        self.assertIn("mis vales pendientes", r)
+
+    def test_menu_de_desconocido_es_el_publico(self):
+        r = self.responder("menú")
+        self.assertNotIn("solicitar vale", r)
+        self.assertIn("Horario", r)
+
     def test_registrado_nombre_capacidades_y_un_chiste(self):
         r = self.responder("hola", telefono=REGISTRADO)
         self.assertIn("Daniel", r)
@@ -618,7 +629,8 @@ class SarcasmoEnBot(unittest.TestCase):
     def test_mensaje_sin_intencion_pide_aclarar_y_ofrece_menu(self):
         r = self.responder("Esta bien eso bot, son cada lunes")
         self.assertIn("no entendí ese mensaje", r)
-        self.assertIn(wa_bot.MENU_CORTO, r)
+        self.assertIn("solicitar vale", r)
+        self.assertIn("busca el manual del PLC", r)
         self.assertNotIn(self.FRASE, r)        # ya no suelta un hecho random
         self.assertNotIn("1. Horario", r)      # ni el menú seco
         self.assertNotIn("¡Hola, Héctor!", r)  # ni el saludo genérico
@@ -889,7 +901,8 @@ class FallbackConCriterio(unittest.TestCase):
     def test_fallback_sin_tema_pide_aclarar(self):
         r = self.responder("asdf qwerty")
         self.assertIn("no entendí ese mensaje", r)
-        self.assertIn(wa_bot.MENU_CORTO, r)
+        self.assertIn("solicitar vale", r)
+        self.assertIn("busca el manual del PLC", r)
 
     def test_desconocido_sin_tema_recibe_menu(self):
         r = self.responder("asdf qwerty", telefono=DESCONOCIDO)

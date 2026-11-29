@@ -143,6 +143,16 @@ CONSULTA = frozenset({"cuantos", "pendientes", "debe", "deben", "tiene",
 
 RE_NUMERO = re.compile(r"\d[\d,]*(?:\.\d{1,2})?")
 
+# «solicitar vale para Hussmann proyecto HiPot»: el disparo y lo que sigue.
+RE_SOLICITUD = re.compile(
+    r"^\s*(?:hola[,\s]+)?(?:por\s+favor[,\s]+)?"
+    r"(?:solicitar|solicito|necesito|quiero|ocupo|pido|pedir|sacar|levantar|"
+    r"tramitar)\s+(?:un\s+|unos\s+)?vales?\b", re.I)
+# Campos con etiqueta: «cliente: Hussmann, proyecto: HiPot».
+RE_ETIQUETA = re.compile(
+    r"\b(cliente|proyecto|motivo|servicio|vehiculo|auto|automovil|placas|monto)"
+    r"\s*[:=]\s*([^,;\n]+)", re.I)
+
 
 def _log(mensaje):
     print(f"[wa_vales_solicitud] {mensaje}", flush=True)
@@ -246,6 +256,62 @@ def _cantidad_de_monto(texto):
     if valor % MONTO_UNITARIO != 0:
         return 0
     return max(1, int(valor // MONTO_UNITARIO))
+
+
+def _interpretar(texto):
+    """
+    Saca cliente, proyecto y vehículo de un solo mensaje.
+
+    Acepta las dos formas:
+
+        solicitar vale para Hussmann proyecto HiPot y VTech
+        solicitar vale, cliente: Hussmann, proyecto: HiPot, vehiculo: TDX-777-B
+
+    Devuelve `{vales, cliente, descripcion, vehiculo}` con lo que se entendió;
+    las claves que falten se preguntan después, una por una.
+    """
+    crudo = _normalizar(texto)
+    resto = RE_SOLICITUD.sub(" ", crudo)
+    resto = re.sub(r"^\s*(?:para|de|del)\s+", "", resto)
+    datos = {"vales": 1, "cliente": "", "descripcion": "", "vehiculo": "",
+             "monto_dicho": False}
+
+    for clave, valor in RE_ETIQUETA.findall(resto):
+        clave = clave.lower()
+        valor = _texto(valor, MAX_DESCRIPCION)
+        if clave == "cliente":
+            datos["cliente"] = valor[:MAX_CLIENTE]
+        elif clave == "monto":
+            cantidad = _cantidad_de_monto(valor)
+            if cantidad is not None:
+                datos["vales"] = cantidad
+                datos["monto_dicho"] = True
+        elif clave in ("vehiculo", "auto", "automovil", "placas"):
+            datos["vehiculo"] = valor[:80]
+        else:
+            datos["descripcion"] = valor
+    resto = RE_ETIQUETA.sub(" ", resto).strip(" ,;.-")
+
+    if not datos["cliente"] and resto:
+        # «Hussmann proyecto HiPot y VTech»: el cliente va antes de «proyecto».
+        marca = re.search(r"\b(?:proyecto|servicio|motivo)\b\s*(.*)$", resto)
+        if marca:
+            datos["cliente"] = resto[:marca.start()].strip(" ,;.-")
+            if not datos["descripcion"]:
+                datos["descripcion"] = marca.group(1).strip(" ,;.-")
+        else:
+            partes = [p.strip(" ,;.-") for p in re.split(r"[,;]", resto)
+                      if p.strip(" ,;.-")]
+            if partes:
+                datos["cliente"] = partes[0]
+                if len(partes) > 1 and not datos["descripcion"]:
+                    datos["descripcion"] = ", ".join(partes[1:])
+
+    if not datos.get("monto_dicho"):
+        cantidad = _cantidad_de_monto(crudo)
+        if cantidad is not None:
+            datos["vales"] = cantidad
+    return datos
 
 
 # ─── Estado de la conversación ───────────────────────────────────────────────
@@ -376,6 +442,36 @@ SQL_APROBAR = """
     SET Estatus = 'APROBADO', IdAprobador = %s, FechaAprobado = GETDATE()
     WHERE Id = %s
 """
+
+
+SQL_BUSCAR_AUTO = """
+    SELECT TOP 2 Id, MarcaModelo, Placas
+    FROM HUB_Automoviles
+    WHERE Placas LIKE %s OR MarcaModelo LIKE %s
+    ORDER BY Id
+"""
+
+
+def _vehiculo_por_texto(texto, conn=None):
+    """Auto por placa o marca/modelo, o None si no hay una sola coincidencia."""
+    texto = _texto(texto, 80)
+    if not texto:
+        return None
+    conexion = conn if conn is not None else _conexion()
+    try:
+        with conexion.cursor(as_dict=True) as cur:
+            patron = f"%{texto}%"
+            cur.execute(SQL_BUSCAR_AUTO, (patron, patron))
+            filas = cur.fetchall() or []
+    except Exception as exc:
+        _log(f"no se pudo buscar el vehículo {texto}: {exc}")
+        return None
+    if len(filas) != 1:
+        return None
+    fila = filas[0]
+    marca = str(fila.get("MarcaModelo") or "").strip()
+    placas = str(fila.get("Placas") or "").strip()
+    return {"id": fila.get("Id"), "marca": marca, "placas": placas}
 
 
 def _vehiculo(id_usuario, conn=None):
@@ -626,20 +722,70 @@ def _pregunta(paso, espera, datos):
             parte for parte in (str(vehiculo.get("marca") or "").strip(),
                                 str(vehiculo.get("placas") or "").strip())
             if parte)
+        aviso = ""
+        if datos.get("cliente_error") == "ambiguo":
+            aviso = "\n\nHay varios clientes con ese nombre; escribe el completo."
+        elif datos.get("cliente_error") == "no_existe":
+            aviso = "\n\nNo encontré ese cliente; escribe otra parte del nombre."
+        ayuda = ("\n\nTambién puedes mandarlo todo en un mensaje: "
+                 "«cliente: Hussmann, proyecto: HiPot».")
         if marca:
-            return f"Usaré el {marca} que tienes asignado en Field.\n\n{TEXTO_CLIENTE}"
-        return TEXTO_CLIENTE
+            return (f"Usaré el {marca} que tienes asignado en Field.\n\n"
+                    f"{TEXTO_CLIENTE}{aviso}{ayuda}")
+        return f"{TEXTO_CLIENTE}{aviso}{ayuda}"
     return TEXTO_DESCRIPCION
 
 
 def _avanzar(estado, usuario, datos, conn):
     """Guarda el avance y devuelve la siguiente pregunta (o el cierre)."""
+    vales = datos.get("vales")
+    if vales is not None and vales > 1:
+        datos["espera"] = "monto"
+        try:
+            _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                             PASO_CAPTURA, datos, conn,
+                             estado_id=estado.get("id"))
+        except Exception as exc:
+            _log(f"no se pudo pedir un solo vale: {exc}")
+        return TEXTO_VARIOS.format(cantidad=vales)
+    if vales is not None and vales <= 0:
+        datos["espera"] = "monto"
+        try:
+            _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                             PASO_CAPTURA, datos, conn,
+                             estado_id=estado.get("id"))
+        except Exception as exc:
+            _log(f"no se pudo repetir el monto: {exc}")
+        return TEXTO_MONTO_INVALIDO
+
     if datos.get("vales") and not datos.get("vehiculo"):
-        vehiculo = _vehiculo(_id_usuario(usuario), conn)
+        vehiculo = None
+        if datos.get("vehiculo_texto"):
+            vehiculo = _vehiculo_por_texto(datos.get("vehiculo_texto"), conn)
+            datos.pop("vehiculo_texto", None)
+        if not vehiculo:
+            vehiculo = _vehiculo(_id_usuario(usuario), conn)
         if not vehiculo:
             return _cerrar(estado, PASO_ERROR, "sin vehículo asignado",
                            TEXTO_SIN_VEHICULO, datos, conn)
         datos["vehiculo"] = vehiculo
+
+    # El cliente puede venir del primer mensaje. Se resuelve una sola vez y se
+    # confirma antes de usarlo, igual que cuando se escribe en el paso.
+    if datos.get("cliente_nombre") and not datos.get("cliente"):
+        nombre = datos.pop("cliente_nombre")
+        cliente, motivo = _cliente(nombre, conn)
+        if cliente:
+            datos["cliente_candidato"] = cliente
+            datos["espera"] = "confirmar_cliente"
+            try:
+                _escribir_estado(estado.get("chat_id"), _id_usuario(usuario),
+                                 PASO_CAPTURA, datos, conn,
+                                 estado_id=estado.get("id"))
+            except Exception as exc:
+                _log(f"no se pudo pedir la confirmación del cliente: {exc}")
+            return TEXTO_CLIENTE_CONFIRMA.format(cliente=cliente["nombre"])
+        datos["cliente_error"] = motivo
 
     paso, espera = _siguiente(datos)
     if paso == PASO_CONFIRMAR:
@@ -713,11 +859,13 @@ def _iniciar(datos_mensaje, usuario, texto, conn):
     estado = {"id": None, "paso": "", "datos": {},
               "chat_id": datos_mensaje.get("chat_id"),
               "id_usuario": _id_usuario(usuario)}
-    datos = {"vales": None, "vehiculo": None, "cliente": None,
-             "descripcion": None}
-    cantidad = _cantidad_de_monto(texto)
-    if cantidad is not None and cantidad > 0:
-        datos["vales"] = cantidad
+    dicho = _interpretar(texto)
+    datos = {"vales": dicho.get("vales"), "vehiculo": None, "cliente": None,
+             "descripcion": dicho.get("descripcion") or None}
+    if dicho.get("cliente"):
+        datos["cliente_nombre"] = dicho["cliente"]
+    if dicho.get("vehiculo"):
+        datos["vehiculo_texto"] = dicho["vehiculo"]
     return _avanzar(estado, usuario, datos, conn)
 
 

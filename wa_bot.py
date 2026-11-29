@@ -242,6 +242,26 @@ MENU = (
 MENU_CORTO = ("Puedo ayudarte con horario, dirección y mapa, teléfonos del "
               "equipo, servicios o pasarle el mensaje a la persona correcta.")
 
+# Menú completo para personal registrado: todo lo que puede hacer con su cuenta.
+MENU_INTERNO = (
+    "Esto puedo hacer con tu cuenta:\n"
+    "- Vale: «solicitar vale para Hussmann proyecto HiPot»\n"
+    "- Vales pendientes: «mis vales pendientes»\n"
+    "- Reportes: «mi último reporte» o «mis reportes»\n"
+    "- Tickets: manda la foto del ticket o «mis tickets»\n"
+    "- Kilómetros: manda el número del odómetro o «mis kilómetros del mes»\n"
+    "- Pendientes: «qué me falta hoy»\n"
+    "- Cotizaciones: «cotización 1329» (solo autorizados)\n"
+    "- Archivos: «busca el manual del PLC»\n"
+    "- Correos: «busca correos de Fersinsa»\n"
+    "- Oficina: «quién está en la oficina»\n"
+    "- Empresa: horario, dirección, teléfonos y servicios\n"
+    "Escribe la frase o dime qué necesitas y trato de hacerlo."
+)
+
+FRASES_MENU = ("menu de", "menu completo", "que puedes hacer",
+               "que sabes hacer", "tus funciones", "tus comandos")
+
 # Kilometraje.
 MENSAJE_KM_SIN_BASE = ("No pude consultar tu vehículo en este momento; "
                        "intenta más tarde.")
@@ -1299,7 +1319,8 @@ def _respuesta_sin_intencion(nombre, norm, kb):
         return texto
 
     if nombre:
-        return f"{quien}no entendí ese mensaje. {MENU_CORTO}"
+        return (f"{quien}no entendí ese mensaje. Esto es lo que puedo hacer:\n\n"
+                f"{MENU_INTERNO}")
     return f"No entendí ese mensaje.\n\n{MENU}"
 
 
@@ -1489,6 +1510,8 @@ def pide_otra_consulta(texto):
         return True
     if _es_resumen_pendientes(norm):
         return True
+    if _pide_menu(norm):
+        return True
     if _contiene(norm, FRASES_OTRA_CONSULTA):
         return True
     return False
@@ -1506,6 +1529,13 @@ def _solo_cortesia(norm):
     """True si el mensaje completo es «gracias», «ok», «hasta luego», etc."""
     palabras = re.sub(r"[^\w\s]", " ", norm).split()
     return 0 < len(palabras) <= 4 and all(p in CORTESIA for p in palabras)
+
+
+def _pide_menu(norm):
+    """True si pide el menú («menú», «ayuda», «qué puedes hacer»)."""
+    if norm in ("menu", "comandos", "opciones", "ayuda"):
+        return True
+    return any(frase in norm for frase in FRASES_MENU)
 
 
 def _respuesta_cortesia(nombre):
@@ -1622,6 +1652,10 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     # Cortesía sin pregunta («gracias», «ok», «hasta luego»): no necesita IA.
     if _solo_cortesia(norm):
         return _respuesta_cortesia(nombre)
+
+    # Menú: el completo solo para registrados; al externo, el público.
+    if _pide_menu(norm):
+        return MENU_INTERNO if persona else MENU
 
     # Opcion numerica del menu.
     opcion = _opcion_menu(norm)

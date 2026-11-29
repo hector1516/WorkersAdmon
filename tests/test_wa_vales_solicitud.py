@@ -139,29 +139,29 @@ class ValesSolicitudWa(unittest.TestCase):
         return wa_vales_solicitud.atender(datos(texto), persona=persona)
 
     def hasta_resumen(self):
-        """Recorre monto -> vehículo -> cliente -> confirmación -> motivo."""
+        """Recorre vale -> cliente -> confirmación -> motivo."""
         self.atender("solicitar vale")
-        self.atender("sí")
         self.atender("Cementos del Norte")
         self.atender("sí")
         return self.atender("Mantenimiento de planta")
 
     # ── monto y vehículo ────────────────────────────────────────────────────
-    def test_pide_monto(self):
+    def test_arranca_con_un_vale_y_pide_cliente(self):
         respuesta = self.atender("solicitar vale")
-        self.assertIn("500", respuesta)
-        self.assertIn("confirmas", respuesta.lower())
-        self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CAPTURA)
-        self.assertEqual(self.estado["datos"]["espera"], "monto")
-        self.assertEqual(self.insertados, [])
-
-    def test_propone_el_vehiculo_asignado(self):
-        self.atender("solicitar vale")
-        respuesta = self.atender("sí")
         self.assertIn("Nissan NP300", respuesta)
         self.assertIn("ABC-123", respuesta)
         self.assertIn("cliente", respuesta.lower())
+        self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CAPTURA)
+        self.assertEqual(self.estado["datos"]["espera"], "cliente")
         self.assertEqual(self.insertados, [])
+
+    def test_una_sola_frase_llena_cliente_y_proyecto(self):
+        respuesta = self.atender(
+            "solicitar vale para Cementos proyecto Mantenimiento de planta")
+        self.assertIn("Cementos del Norte", respuesta)
+        self.assertIn("correcto", respuesta.lower())
+        self.assertEqual(self.estado["datos"]["descripcion"],
+                         "mantenimiento de planta")
 
     def test_monto_desde_el_primer_mensaje(self):
         respuesta = self.atender("solicitar vale de 500")
@@ -259,8 +259,7 @@ class ValesSolicitudWa(unittest.TestCase):
     # ── lo que no se guarda ─────────────────────────────────────────────────
     def test_sin_vehiculo_asignado_explica_y_no_guarda(self):
         self.vehiculo = None
-        self.atender("solicitar vale")
-        respuesta = self.atender("sí")
+        respuesta = self.atender("solicitar vale")
         self.assertIn("vehículo asignado", respuesta)
         self.assertEqual(self.insertados, [])
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_ERROR)
@@ -285,8 +284,7 @@ class ValesSolicitudWa(unittest.TestCase):
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_DUPLICADO)
 
     def test_varios_vales_no_guarda(self):
-        self.atender("solicitar vale")
-        respuesta = self.atender("1000")
+        respuesta = self.atender("solicitar vale de 1000")
         self.assertIn("no puedo pedir 2", respuesta)
         self.assertEqual(self.insertados, [])
         self.assertEqual(self.estado["paso"], wa_vales_solicitud.PASO_CAPTURA)
