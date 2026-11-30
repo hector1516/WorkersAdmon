@@ -49,7 +49,7 @@ SQL_COTIZACIONES = (
     "ORDER BY i.Fecha ASC, i.Folio ASC"
 )
 SQL_CONFIG = (
-    "SELECT Clave, CAST(Valor AS VARCHAR(200)) FROM HUB_Config "
+    "SELECT Clave, CAST(Valor AS VARCHAR(200)) AS Valor FROM HUB_Config "
     "WHERE Clave IN ('wa_eventos_activo', 'wa_cotiza_copia')"
 )
 
@@ -92,7 +92,7 @@ def _config(conn):
 def _ya_enviado(conn, tipo, clave, id_usuario, dia):
     filas = _filas(
         conn,
-        "SELECT COUNT(*) FROM HUB_WaRecordatorios "
+        "SELECT COUNT(*) AS Total FROM HUB_WaRecordatorios "
         "WHERE Tipo = %s AND Clave = %s AND IdUsuario = %s AND FechaDia = %s",
         (tipo, clave, id_usuario, dia))
     return bool(filas and filas[0][0])
