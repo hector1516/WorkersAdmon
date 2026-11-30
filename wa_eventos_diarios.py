@@ -162,11 +162,14 @@ def _texto_personal(evento):
         partes.append(
             f"¡Feliz cumpleaños, {nombre}! Hoy ECCSA celebra contigo. "
             "Gracias por ser parte de esta familia y por todo lo que pones "
-            "cada día. Que tengas un gran día.")
+            "cada día. Que tengas un gran día. Y que el pastel no se atore "
+            "en la banda transportadora.")
     if evento["aniversario"]:
         partes.append(
             f"¡{evento['anios']} años en ECCSA, {nombre}! Gracias por tu "
-            "compromiso y por hacer equipo. Esta familia crece contigo.")
+            "compromiso y por hacer equipo. Esta familia crece contigo. "
+            "Ya eres parte del inventario permanente: no se vende ni se da "
+            "de baja.")
     return "\n\n".join(partes)
 
 
