@@ -397,7 +397,7 @@ def _cuentas(id_usuario, conn):
             ident = fila.get("Id")
         else:
             ident = fila[0]
-            nombre = str(fila[1] or fila[2] or "").strip()
+            nombre = str(fila[2] or fila[1] or "").strip()
         if nombre:
             cuentas.append({"id": ident, "nombre": nombre})
     return cuentas
