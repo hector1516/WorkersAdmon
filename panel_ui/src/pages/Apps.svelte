@@ -201,7 +201,7 @@
 		{#each apps as app (app.clave)}
 			<Card titulo={app.clave} sub={plural(app.claves.length, 'clave', 'claves')}>
 				<div class="table-wrap">
-					<table class="table">
+					<table class="table tabla-apps">
 						<thead>
 							<tr>
 								<th>Título</th>
@@ -216,14 +216,14 @@
 							{#each app.claves as c (llave(c))}
 								{@const k = llave(c)}
 								<tr>
-									<td>
+									<td data-label="Título">
 										<input class="input" maxlength="120" bind:value={titulos[k]} />
 									</td>
-									<td>
+									<td data-label="Clave">
 										<code>{c.clave}</code>
 										{#if c.unidad}<div class="muted nota--xs-72">{c.unidad}</div>{/if}
 									</td>
-									<td>
+									<td data-label="Valor">
 										{#if c.tipo === 'readonly'}
 											<div class="ro">{valores[k] || '—'}</div>
 										{:else}
@@ -240,17 +240,17 @@
 											/>
 										{/if}
 									</td>
-									<td>
+									<td data-label="Tipo">
 										<select class="input" bind:value={tipos[k]}>
 											{#each TIPOS as t (t.valor)}
 												<option value={t.valor}>{t.texto}</option>
 											{/each}
 										</select>
 									</td>
-									<td class="hide-sm">
+									<td class="hide-sm" data-label="Descripción">
 										<input class="input" maxlength="400" bind:value={descs[k]} />
 									</td>
-									<td class="actions-cell">
+									<td class="actions-cell" data-label="Acciones">
 										<div class="actions">
 											<Button tam="sm" variant="quiet" icono="check" onclick={() => editarFila(c)}>
 												Guardar

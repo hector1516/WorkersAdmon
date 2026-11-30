@@ -10,7 +10,7 @@
 		{ id: 'whatsapp', label: 'WhatsApp', href: '/whatsapp', icono: 'chat' },
 		{ id: 'bot', label: 'Bot', href: '/bot', icono: 'bot' },
 		{ id: 'eccsita', label: 'ECCSita', href: '/eccsita', icono: 'messagecircle' },
-		{ id: 'notificaciones', label: 'Notificaciones', href: '/notificaciones', icono: 'bell' },
+		{ id: 'notificaciones', label: 'Notificaciones', corto: 'Notif.', href: '/notificaciones', icono: 'bell' },
 		{ id: 'avisos', label: 'Avisos', href: '/avisos', icono: 'megaphone' },
 		{ id: 'configuracion', label: 'Configuración', href: '/configuracion', icono: 'settings' },
 		{ id: 'apps', label: 'Apps', href: '/apps', icono: 'apps' },
@@ -84,7 +84,7 @@
 				aria-label={d.label}
 			>
 				<Icon name={d.icono} size={22} />
-				<span class="nav-item__text">{d.label}</span>
+				<span class="nav-item__text">{d.corto || d.label}</span>
 			</a>
 		{/each}
 		<details class="rail__more" bind:open={mas}>
