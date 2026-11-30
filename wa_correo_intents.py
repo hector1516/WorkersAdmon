@@ -393,7 +393,7 @@ def _cuentas(id_usuario, conn):
     cuentas = []
     for fila in filas:
         if isinstance(fila, dict):
-            nombre = (fila.get("Alias") or fila.get("Email") or "").strip()
+            nombre = (fila.get("Email") or fila.get("Alias") or "").strip()
             ident = fila.get("Id")
         else:
             ident = fila[0]
