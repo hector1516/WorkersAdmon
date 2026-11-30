@@ -373,6 +373,15 @@ textarea:focus-visible {
   overflow-y: auto;
 }
 .rail__sheet .nav-item { flex-direction: row; justify-content: flex-start; font-size: 15px; }
+.rail__sheet button.nav-item {
+  width: 100%;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 
 @media (min-width: 768px) {
   .rail--bottom { display: none; }
