@@ -334,7 +334,10 @@ MENU_DETALLE = {
         "Vales, kilómetros, reportes, tickets y cotizaciones."),
     8: ("Archivos y correos:\n"
         "- «busca el manual del PLC»\n"
-        "- «busca correos de Fersinsa»"),
+        "- «busca correos de Fersinsa»\n"
+        "- «notifícame el próximo correo de sales@hunsn.com»\n"
+        "- «notifícame los correos de sales@hunsn.com por 7 días»\n"
+        "- «mis reglas de correo» o «cancela la regla de sales@hunsn.com»"),
     9: ("Oficina y empresa:\n"
         "- «quién está en la oficina»\n"
         "- «horario», «dirección», «teléfonos», «servicios»\n"
@@ -1898,6 +1901,11 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
 FRASES_OTRA_CONSULTA = (
     "busca correos", "busca el correo", "busca correo",
     "correos de", "correo de", "bandeja de",
+    # Reglas temporales de correo: interrumpen la acción en curso y empiezan
+    # su propio flujo, igual que una búsqueda nueva.
+    "notificame el proximo correo", "avisame cuando llegue un correo",
+    "notificame los correos", "mis reglas de correo",
+    "cancela la regla de",
 )
 
 
@@ -1997,6 +2005,27 @@ def _atender_solicitud_vale(chat_id, telefono, texto, persona, conn):
             persona=persona, conn=conn)
     except Exception as exc:
         print(f"[wa_bot] la solicitud de vale fallo y se ignora: {exc}")
+        return None
+
+
+def _atender_correo_reglas(chat_id, telefono, texto, persona, conn,
+                           permitido=True):
+    """
+    Da un turno a las reglas temporales de aviso de correo.
+
+    Es una acción de `wa_correo_intents`: crear, listar o cancelar una regla
+    `NOTIFICAR_WA` del propio usuario. Devuelve None si el mensaje no habla de
+    eso. Un fallo del módulo no puede tumbar el bot.
+    """
+    if not persona or not persona.get("id") or not permitido:
+        return None
+    try:
+        import wa_correo_intents
+        return wa_correo_intents.atender(
+            {"chat_id": chat_id, "telefono": telefono, "texto": texto},
+            persona=persona, conn=conn)
+    except Exception as exc:
+        print(f"[wa_bot] la regla de correo falló y se ignora: {exc}")
         return None
 
 
@@ -2176,6 +2205,15 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
             norm, persona, conn, permitido=con_base)
         if archivos:
             return archivos
+
+    # Reglas temporales de aviso de correo (crear, listar, cancelar). Va antes
+    # de la búsqueda de correo porque esa se dispara con la palabra «correo» y
+    # se tragaría «notifícame el próximo correo de …».
+    if persona:
+        regla_correo = _atender_correo_reglas(
+            chat_id, telefono, crudo, persona, conn, permitido=con_base)
+        if regla_correo:
+            return regla_correo
 
     # Búsqueda de correo en Mailbox, solo cuentas del usuario.
     if persona:

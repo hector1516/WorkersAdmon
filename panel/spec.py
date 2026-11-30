@@ -239,6 +239,11 @@ WORKERS_SPEC = {
            ayuda="Ids de usuario que reciben el resumen de cotizaciones listas "
                  "para facturar, separados por coma. Por omisión Rosy y Priscila."),
     ],
+    "wa_correo_notificador": [
+        _f("WA_CORREO_CICLO_SEG", "Intervalo de revisión", "number", "env",
+           default=60, min=15, max=3600, unidad="seg",
+           ayuda="Cada cuántos segundos revisa la cola de avisos de correo."),
+    ],
     "wa_grupo_semana": [
         _f("WA_GRUPO_SEMANA_CICLO_SEG", "Intervalo de revisión", "number",
            "env", default=3600, min=60, max=86400, unidad="seg",

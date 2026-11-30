@@ -18,7 +18,8 @@
 		{ id: 'preguntas', label: 'Preguntas', icono: 'chat' },
 		{ id: 'metricas', label: 'Métricas', icono: 'activity' },
 		{ id: 'asistencia', label: 'Asistencia', icono: 'clock' },
-		{ id: 'clientes', label: 'Clientes', icono: 'users' }
+		{ id: 'clientes', label: 'Clientes', icono: 'users' },
+		{ id: 'correo', label: 'Correo', icono: 'mail' }
 	];
 
 	const PERIODOS = [7, 14, 30];
@@ -57,6 +58,14 @@
 	let quitandoCliente = $state('');
 	let nuevo = $state({ id_cliente: '', telefono: '', contacto: '' });
 
+	// Correo: reglas `NOTIFICAR_WA` que el bot creó por WhatsApp. Aquí solo se
+	// revisan y se apagan; crearlas es del bot.
+	let reglasCorreo = $state([]);
+	let reglasDisponible = $state(true);
+	let cargandoCorreo = $state(false);
+	let errorCorreo = $state('');
+	let cancelandoRegla = $state(0);
+
 	const TIPOS = { RETARDO: 'Retardo', FALTA: 'Falta' };
 
 	function tipoTexto(tipo) {
@@ -85,6 +94,18 @@
 			hour: '2-digit',
 			minute: '2-digit'
 		});
+	}
+
+	function reglaMeta(r) {
+		const partes = [
+			r.limite_ejecuciones == null
+				? 'sin límite de usos'
+				: `límite ${r.limite_ejecuciones} ${r.limite_ejecuciones === 1 ? 'uso' : 'usos'}`,
+			r.expira ? `expira ${fechaCorta(r.expira)}` : 'sin caducidad',
+			`${r.veces_ejecutada || 0} ${r.veces_ejecutada === 1 ? 'ejecución' : 'ejecuciones'}`
+		];
+		if (r.ultima_ejecucion) partes.push(`última ${fechaCorta(r.ultima_ejecucion)}`);
+		return partes.join(' · ');
 	}
 
 	async function cargar() {
@@ -218,6 +239,39 @@
 		}
 	}
 
+	async function cargarCorreo() {
+		cargandoCorreo = true;
+		errorCorreo = '';
+		try {
+			const datos = await get('/bot/correo-reglas');
+			reglasCorreo = datos?.items || [];
+			reglasDisponible = datos?.disponible !== false;
+		} catch (e) {
+			errorCorreo = e.message;
+			reglasCorreo = [];
+		} finally {
+			cargandoCorreo = false;
+		}
+	}
+
+	async function cancelarRegla(r) {
+		if (cancelandoRegla) return;
+		cancelandoRegla = r.id;
+		errorCorreo = '';
+		aviso = '';
+		try {
+			await post(`/bot/correo-reglas/${r.id}/cancelar`);
+			aviso = 'Regla cancelada.';
+			await cargarCorreo();
+		} catch (e) {
+			errorCorreo = e.message;
+			// 409 = alguien más la apagó; recargar deja la lista al día.
+			if (e.status === 409) await cargarCorreo();
+		} finally {
+			cancelandoRegla = 0;
+		}
+	}
+
 	function seleccionar(id) {
 		if (id === area) return;
 		area = id;
@@ -225,6 +279,7 @@
 		if (id === 'metricas' && !metricas) cargarMetricas();
 		if (id === 'asistencia') cargarJustificaciones();
 		if (id === 'clientes') cargarClientes();
+		if (id === 'correo') cargarCorreo();
 	}
 
 	function periodo(valor) {
@@ -259,6 +314,7 @@
 		if (area === 'metricas') await cargarMetricas();
 		else if (area === 'asistencia') await cargarJustificaciones();
 		else if (area === 'clientes') await cargarClientes();
+		else if (area === 'correo') await cargarCorreo();
 		else await cargar();
 	}
 
@@ -621,8 +677,96 @@
 				{/if}
 			</Card>
 		{/if}
+	{:else if area === 'correo'}
+		<Toast tipo="err" mensaje={errorCorreo} oncerrar={() => (errorCorreo = '')} />
+
+		{#if cargandoCorreo}
+			<Card
+				titulo="Reglas de correo"
+				sub="Cargando las reglas creadas por WhatsApp…"
+			>
+				{#each [1, 2, 3] as n (n)}
+					<div class="bot__skel">
+						<Skeleton alto="18px" ancho="30%" />
+						<div class="skeleton-gap"></div>
+						<Skeleton alto="14px" lineas={2} />
+					</div>
+				{/each}
+			</Card>
+		{:else if errorCorreo && reglasCorreo.length === 0}
+			<Card>
+				<Empty
+					icono="alert"
+					titulo="No se pudieron cargar las reglas"
+					texto={errorCorreo}
+				>
+					<Button variant="primary" icono="refresh" onclick={reintentar}>
+						Reintentar
+					</Button>
+				</Empty>
+			</Card>
+		{:else if !reglasDisponible}
+			<Card>
+				<Empty
+					icono="mail"
+					titulo="Reglas no disponibles"
+					texto="La base de datos aún no tiene las columnas de límite y caducidad. Aplica la migración 0059 y vuelve a cargar."
+				/>
+			</Card>
+		{:else}
+			<Card
+				titulo="Reglas de correo"
+				sub={plural(
+					reglasCorreo.length,
+					'regla creada por WhatsApp',
+					'reglas creadas por WhatsApp'
+				)}
+			>
+				{#if reglasCorreo.length === 0}
+					<Empty
+						icono="mail"
+						titulo="Sin reglas de correo"
+						texto="Cuando pidas al bot un aviso por WhatsApp, la regla aparece aquí."
+					/>
+				{:else}
+					<div class="bot__scroll">
+						{#each reglasCorreo as r (r.id)}
+							<article class="bot__q">
+								<header class="bot__qh">
+									<div class="bot__quien">
+										<strong>{r.valor || 'Sin valor'}</strong>
+										<span class="hint">
+											{r.usuario}{r.creado
+												? ` · creada ${fechaCorta(r.creado)}`
+												: ''}
+										</span>
+									</div>
+									<Badge tone={r.activa ? 'ok' : ''}>
+										{r.activa ? 'Activa' : 'Cancelada'}
+									</Badge>
+								</header>
+
+								<p class="bot__nota">{reglaMeta(r)}</p>
+
+								{#if r.activa}
+									<div class="bot__acciones">
+										<Button
+											variant="quiet"
+											icono="x"
+											disabled={cancelandoRegla === r.id}
+											onclick={() => cancelarRegla(r)}
+										>
+											Cancelar
+										</Button>
+									</div>
+								{/if}
+							</article>
+						{/each}
+					</div>
+				{/if}
+			</Card>
+		{/if}
 	{:else}
-		<Toast tipo="err" mensaje={errorClientes} oncerrar={() => (errorClientes = '')} />
 
 		<Card
 			titulo="Vincular un teléfono"

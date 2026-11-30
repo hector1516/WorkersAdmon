@@ -274,6 +274,19 @@ CATALOGO = {
             "fecha, días transcurridos, descripción y enlace a Admon. "
             "Se apaga con wa_eventos_activo=0."),
     },
+    # ── Avisos de reglas de correo por WhatsApp ─────────────────────────────
+    "wa_correo_notificador": {
+        "desc": "Avisos de reglas de correo por WhatsApp",
+        "cadencia": "cada 60 s",
+        "app": "Mailbox",
+        "descripcion": (
+            "Drena la cola HUB_MailboxAvisosWa. Manda por WhatsApp el correo "
+            "que coincide con una regla NOTIFICAR_WA: remitente, asunto, fecha, "
+            "texto o resumen y enlace a Mailbox. Si el texto visible pasa de "
+            "1200 caracteres lo resume con IA y lo dice explícitamente; si no, "
+            "manda el texto tal cual. Adjunta hasta 3 PDF de 10 MB (20 MB en "
+            "total), leídos de IMAP sin guardarse en disco."),
+    },
     # ── Crónica semanal con IA del grupo ECCSita ────────────────────────────
     "wa_grupo_semana": {
         "desc": "Crónica semanal con IA del grupo ECCSita",

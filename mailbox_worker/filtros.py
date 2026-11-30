@@ -181,6 +181,12 @@ def aplicar_accion(cliente, cuenta, mensaje: dict, regla: dict, destino: str,
             # Existe para dejar la regla documentada sin aplicarla (borrador).
             return False
 
+        if accion == "NOTIFICAR_WA":
+            # Solo se encola. El envío lo hace el proceso de WhatsApp, nunca el
+            # sync: un sync que habla con OpenWA ataría la sincronización de
+            # correo a la disponibilidad del gateway.
+            return _encolar_aviso_wa(mensaje, regla)
+
         if accion == "MARCAR_LEIDO":
             cliente.select_folder(carpeta)
             cliente.set_flag(uid, "\\Seen", True)
@@ -321,9 +327,10 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
     NUNCA todo el índice: la primera vez que alguien activa una regla "archivar",
     aplicarla al backlog entero movería años de historial de la cuenta de golpe.
 
-    Devuelve {evaluados, aplicadas, auto_respuestas}.
+    Devuelve {evaluados, aplicadas, notificadas, auto_respuestas}.
     """
-    resumen = {"evaluados": 0, "aplicadas": 0, "auto_respuestas": 0}
+    resumen = {"evaluados": 0, "aplicadas": 0, "notificadas": 0,
+               "auto_respuestas": 0}
     cid = cuenta["Id"]
 
     # Las reglas son POR USUARIO, no por cuenta: si tres personas comparten una
@@ -331,10 +338,12 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
     # asignada: una regla de otra persona no se ejecuta en un buzón ajeno.
     reglas = filas(
         "SELECT r.Id, r.IdUsuario, r.Prioridad, r.Campo, r.Operador, r.Valor, "
-        "       r.Accion, r.Etiqueta "
+        "       r.Accion, r.Etiqueta, r.LimiteEjecuciones, r.Expira, "
+        "       r.AdjuntosPdf, r.ResumenIa "
         "FROM HUB_MailboxReglas r "
         "INNER JOIN HUB_MailboxCuentasLinks l ON l.IdUsuario = r.IdUsuario "
         "WHERE l.IdCuenta = %s AND r.Activa = 1 "
+        "  AND (r.Expira IS NULL OR r.Expira > GETDATE()) "
         "ORDER BY r.IdUsuario, r.Prioridad, r.Id",
         (cid,),
     )
@@ -396,12 +405,21 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
         for regla in reglas:
             if not coincide(mensaje, regla):
                 continue
+            accion = (regla.get("Accion") or "").upper()
+            if accion == "NOTIFICAR_WA":
+                if _encolar_aviso_wa(mensaje, regla):
+                    resumen["aplicadas"] += 1
+                    resumen["notificadas"] += 1
+                    _marcar_regla_wa(regla)
+                # No mueve el mensaje, así que las demás reglas siguen: es la
+                # misma razón por la que ETIQUETAR no corta la evaluación.
+                continue
             if aplicar_accion(cliente, cuenta, mensaje, regla, destino, destino_spam):
                 resumen["aplicadas"] += 1
                 _marcar_regla(regla)
             # Solo ETIQUETAR deja seguir evaluando: las demás mueven el mensaje
             # y la siguiente regla lo movería otra vez.
-            if (regla.get("Accion") or "").upper() not in ("ETIQUETAR", "NO_HACER"):
+            if accion not in ("ETIQUETAR", "NO_HACER"):
                 break
 
         if not mensaje.get("Eliminado"):
@@ -437,6 +455,73 @@ def _marcar_regla(regla: dict):
                 "UltimaEjecucion = GETDATE() WHERE Id = %s", (regla["Id"],))
     except Exception:
         pass
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Avisos de WhatsApp (NOTIFICAR_WA)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _encolar_aviso_wa(mensaje: dict, regla: dict) -> bool:
+    """
+    Encola un aviso de WhatsApp y devuelve True si quedó uno NUEVO.
+
+    El sync NO manda nada: deja la fila `PENDIENTE` y el proceso de WhatsApp la
+    drena con sus reintentos. Así una caída de OpenWA no atrasa el correo.
+
+    El `INSERT ... SELECT ... WHERE NOT EXISTS` y el índice único
+    `(IdRegla, IdMensaje)` evitan que un mensaje reprocesado (otro ciclo, dos
+    workers) deje dos avisos. El índice es la red de seguridad: la excepción se
+    trata como "ya estaba", no como fallo.
+    """
+    rid, mid = regla.get("Id"), mensaje.get("Id")
+    uid = regla.get("IdUsuario")
+    if not rid or not mid or not uid:
+        print(f"[filtros] NOTIFICAR_WA sin Id/IdMensaje/IdUsuario: "
+              f"regla={rid} mensaje={mid} usuario={uid}")
+        return False
+    try:
+        n = ejecuta(
+            "INSERT INTO HUB_MailboxAvisosWa "
+            "(IdRegla, IdMensaje, IdUsuario, Estado) "
+            "SELECT %s, %s, %s, 'PENDIENTE' "
+            "WHERE NOT EXISTS (SELECT 1 FROM HUB_MailboxAvisosWa "
+            "                  WHERE IdRegla = %s AND IdMensaje = %s)",
+            (rid, mid, uid, rid, mid),
+        )
+        return int(n or 0) > 0
+    except Exception as exc:
+        # Un aviso que no se pudo encolar no puede tumbar el sync ni las demás
+        # reglas del mismo mensaje.
+        print(f"[filtros] aviso WA no encolado (regla {rid}): {exc}")
+        return False
+
+
+def _marcar_regla_wa(regla: dict):
+    """
+    Cuenta la ejecución y, si la regla se agotó, la apaga en la MISMA sentencia.
+
+    `LimiteEjecuciones` NULL o <= 0 significa sin límite. Dentro del UPDATE,
+    `VecesEjecutada` es el valor viejo, así que `+ 1` es el conteo que acaba de
+    quedar. Un límite de 1 apaga la regla en su primera ejecución.
+    """
+    if not regla.get("Id"):
+        return
+    try:
+        ejecuta(
+            "UPDATE HUB_MailboxReglas SET "
+            "VecesEjecutada = VecesEjecutada + 1, "
+            "UltimaEjecucion = GETDATE(), "
+            "Activa = CASE "
+            "  WHEN LimiteEjecuciones IS NOT NULL "
+            "   AND LimiteEjecuciones > 0 "
+            "   AND VecesEjecutada + 1 >= LimiteEjecuciones THEN 0 "
+            "  ELSE Activa END "
+            "WHERE Id = %s",
+            (regla["Id"],),
+        )
+    except Exception as exc:
+        # Si falla el contador, el aviso ya quedó encolado: el sync sigue.
+        print(f"[filtros] regla {regla.get('Id')}: no pude marcar la ejecución: {exc}")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
