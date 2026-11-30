@@ -227,6 +227,18 @@ WORKERS_SPEC = {
            ayuda="No usa los destinatarios de otros avisos ni los grupos: es "
                  "una lista propia para el resumen diario."),
     ],
+    "wa_eventos_diarios": [
+        _f("WA_EVENTOS_CICLO_SEG", "Intervalo de revisión", "number", "env",
+           default=300, min=60, max=86400, unidad="seg",
+           ayuda="Cada cuántos segundos revisa si ya son las 9:00."),
+        _f("wa_eventos_activo", "Avisos de las 9", "bool", "hub_config",
+           clave="wa_eventos_activo", default="1",
+           ayuda="Cumpleaños, aniversarios y cotizaciones listas para facturar."),
+        _f("wa_cotiza_copia", "Copia de cotizaciones", "text", "hub_config",
+           clave="wa_cotiza_copia", default="11,4",
+           ayuda="Ids de usuario que reciben el resumen de cotizaciones listas "
+                 "para facturar, separados por coma. Por omisión Rosy y Priscila."),
+    ],
     "wa_grupo_semana": [
         _f("WA_GRUPO_SEMANA_CICLO_SEG", "Intervalo de revisión", "number",
            "env", default=3600, min=60, max=86400, unidad="seg",

@@ -259,6 +259,21 @@ CATALOGO = {
             "interruptor del canal WhatsApp y wa_resumen_activo=0. Sin emojis; "
             "incluye enlaces a Field (vales, reportes, kilómetros)."),
     },
+    # ── Cumpleaños, aniversarios y cotizaciones listas para facturar ─────────
+    "wa_eventos_diarios": {
+        "desc": "Cumpleaños, aniversarios y cotizaciones por facturar",
+        "cadencia": "cada 5 min · envía a las 09:00 (hora México)",
+        "app": "WhatsApp",
+        "descripcion": (
+            "A las 9:00 manda dos tipos de aviso, una sola vez al día. "
+            "Cumpleaños y aniversarios: mensaje personal al festejado y aviso "
+            "a los demás colaboradores con WhatsApp. Cotizaciones de "
+            "materiales en estado listo para facturar (Color=1): resumen "
+            "diario al autor de cada cotización y copia a los ids de "
+            "wa_cotiza_copia (Rosy y Priscila por omisión), con folio, cliente, "
+            "fecha, días transcurridos, descripción y enlace a Admon. "
+            "Se apaga con wa_eventos_activo=0."),
+    },
     # ── Crónica semanal con IA del grupo ECCSita ────────────────────────────
     "wa_grupo_semana": {
         "desc": "Crónica semanal con IA del grupo ECCSita",
