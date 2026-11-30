@@ -902,10 +902,9 @@ SQL_AUTO_ASIGNADO = """
 """
 
 SQL_AUTO_POR_TEXTO = """
-    SELECT TOP 2 Id, MarcaModelo, Placas
+    SELECT TOP 2 Id, MarcaModelo, Placas, IdUsuarioAsignado
     FROM HUB_Automoviles
-    WHERE IdUsuarioAsignado = %s
-      AND (MarcaModelo LIKE %s OR Placas LIKE %s)
+    WHERE MarcaModelo LIKE %s OR Placas LIKE %s
     ORDER BY Id
 """
 
@@ -987,15 +986,20 @@ def auto_asignado(conn, usuario_id):
 
 
 def _auto_por_texto(conn, usuario_id, texto):
-    """Auto asignado al usuario que coincida con placa o marca/modelo."""
+    """
+    Auto que coincide con placa o marca/modelo.
+
+    Se permite si está libre (los autos compartidos no tienen asignación) o si
+    está asignado a quien escribe. Un auto asignado a otra persona no se toca.
+    """
     texto = " ".join(str(texto or "").split())
     if not texto:
         return None
     patron = f"%{texto}%"
     try:
-        cur = conn.cursor()
+        cur = conn.cursor(as_dict=True)
         try:
-            cur.execute(SQL_AUTO_POR_TEXTO, (usuario_id, patron, patron))
+            cur.execute(SQL_AUTO_POR_TEXTO, (patron, patron))
             filas = cur.fetchall() or []
         finally:
             try:
@@ -1005,13 +1009,19 @@ def _auto_por_texto(conn, usuario_id, texto):
     except Exception as exc:
         print(f"[wa_bot] sin búsqueda de vehículo: {exc}")
         return None
-    if len(filas) != 1:
+    libres = []
+    for fila in filas:
+        asignado = fila.get("IdUsuarioAsignado")
+        if asignado not in (None, 0) and int(asignado) != int(usuario_id):
+            continue
+        libres.append(fila)
+    if len(libres) != 1:
         return None
-    fila = filas[0]
+    fila = libres[0]
     try:
-        return {"id": int(fila[0]), "marca": str(fila[1] or "").strip(),
-                "placas": str(fila[2] or "").strip()}
-    except (TypeError, ValueError, IndexError):
+        return {"id": int(fila["Id"]), "marca": str(fila.get("MarcaModelo") or "").strip(),
+                "placas": str(fila.get("Placas") or "").strip()}
+    except (TypeError, ValueError, KeyError):
         return None
 
 
