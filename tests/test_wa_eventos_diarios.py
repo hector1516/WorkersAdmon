@@ -65,6 +65,12 @@ class Felicitaciones(EventosBase):
         self.assertIn("Hector Pena", grupal[1])
         self.assertNotIn("Alejandro Mata", grupal[1])
 
+    def test_cumple_desde_curp_si_falta_fecha(self):
+        self.usuarios[0]["FechaNacimiento"] = None
+        self.usuarios[0]["CurpRfc"] = "PEGH901130HNLXXX01"
+        self.assertEqual(ev.felicitaciones(None, date(2026, 11, 30)), 2)
+        self.assertIn("Feliz cumpleaños", self.enviados[0][1])
+
     def test_sin_eventos_no_manda(self):
         self.usuarios[0]["FechaNacimiento"] = date(1990, 1, 1)
         self.usuarios[0]["FechaIngreso"] = date(2011, 1, 1)

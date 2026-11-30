@@ -35,7 +35,8 @@ MINUTO_MAX = 15
 ENLACE_COT = "https://admon.ecc-sa.com.mx/cotizaciones"
 
 SQL_USUARIOS = (
-    "SELECT u.Id, u.Nombre, u.FechaNacimiento, u.FechaIngreso, w.Telefono "
+    "SELECT u.Id, u.Nombre, u.FechaNacimiento, u.FechaIngreso, u.CurpRfc, "
+    "       w.Telefono "
     "FROM HUB_Users u JOIN HUB_UsuariosWhatsapp w ON w.IdUsuario = u.Id "
     "WHERE u.Activo = 1 AND w.Activo = 1 "
     "AND LTRIM(RTRIM(ISNULL(w.Telefono, ''))) <> ''"
@@ -134,10 +135,34 @@ def _anios(desde, hoy):
     return max(0, años)
 
 
+def _nacimiento(fila):
+    """
+    Fecha de nacimiento: `FechaNacimiento` o, si falta, los primeros dígitos
+    del CURP, igual que el Dashboard (`api/datos.py::_personas`).
+
+    CURP: posiciones 5-6 año, 7-8 mes, 9-10 día. Año de dos dígitos: mayor a
+    30 es 1900+, el resto 2000+.
+    """
+    valor = fila.get("FechaNacimiento")
+    if isinstance(valor, date):
+        return valor
+    curp = str(fila.get("CurpRfc") or "").strip().upper()
+    if len(curp) < 10:
+        return None
+    try:
+        anio = int(curp[4:6])
+        mes = int(curp[6:8])
+        dia = int(curp[8:10])
+        anio += 1900 if anio > 30 else 2000
+        return date(anio, mes, dia)
+    except (TypeError, ValueError):
+        return None
+
+
 def _eventos(conn, hoy):
     eventos = []
     for fila in _filas(conn, SQL_USUARIOS):
-        nacimiento = fila.get("FechaNacimiento")
+        nacimiento = _nacimiento(fila)
         ingreso = fila.get("FechaIngreso")
         cumple = isinstance(nacimiento, date) and (
             nacimiento.month, nacimiento.day) == (hoy.month, hoy.day)
