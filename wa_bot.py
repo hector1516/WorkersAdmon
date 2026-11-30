@@ -901,6 +901,14 @@ SQL_AUTO_ASIGNADO = """
     ORDER BY Id
 """
 
+SQL_AUTO_POR_TEXTO = """
+    SELECT TOP 2 Id, MarcaModelo, Placas
+    FROM HUB_Automoviles
+    WHERE IdUsuarioAsignado = %s
+      AND (MarcaModelo LIKE %s OR Placas LIKE %s)
+    ORDER BY Id
+"""
+
 SQL_KM_HOY = """
     SELECT TOP 1 Id
     FROM HUB_RegistroKilometros
@@ -978,6 +986,35 @@ def auto_asignado(conn, usuario_id):
     return _auto_asignado(conn, usuario_id)
 
 
+def _auto_por_texto(conn, usuario_id, texto):
+    """Auto asignado al usuario que coincida con placa o marca/modelo."""
+    texto = " ".join(str(texto or "").split())
+    if not texto:
+        return None
+    patron = f"%{texto}%"
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute(SQL_AUTO_POR_TEXTO, (usuario_id, patron, patron))
+            filas = cur.fetchall() or []
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"[wa_bot] sin búsqueda de vehículo: {exc}")
+        return None
+    if len(filas) != 1:
+        return None
+    fila = filas[0]
+    try:
+        return {"id": int(fila[0]), "marca": str(fila[1] or "").strip(),
+                "placas": str(fila[2] or "").strip()}
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 def _guardar_lectura(conn, usuario_id, auto_id, kilometros):
     """
     Un registro por usuario y auto por dia: si ya hay uno de hoy se actualiza
@@ -1016,10 +1053,13 @@ def _sarcasmo_final(usuario_id, conn, kb):
         return ""
 
 
-def _respuesta_lectura(lectura, persona, kb, conn=None):
+def _respuesta_lectura(lectura, persona, kb, conn=None, vehiculo_texto=None):
     """
     Contesta una lectura de kilometros: confirmacion con el auto, o el aviso de
     que no tiene vehiculo / la lectura esta fuera de rango. Nunca inventa.
+
+    `vehiculo_texto` es opcional: «odómetro Versa Acero 153738 km». Si viene,
+    se busca entre los autos ASIGNADOS al usuario; un auto ajeno no se toca.
     """
     nombre = _nombre_pila(persona.get("nombre"))
     quien = f", {nombre}" if nombre else ""
@@ -1028,10 +1068,15 @@ def _respuesta_lectura(lectura, persona, kb, conn=None):
     try:
         if conn is None:
             conn = _conexion()
-        auto = _auto_asignado(conn, propio)
+        auto = (_auto_por_texto(conn, propio, vehiculo_texto)
+                if vehiculo_texto else _auto_asignado(conn, propio))
     except Exception as exc:
         print(f"[wa_bot] sin vehiculo de {propio}: {exc}")
         return MENSAJE_KM_SIN_BASE
+
+    if auto is None and vehiculo_texto:
+        return (f"No encontré un vehículo «{vehiculo_texto}» asignado a ti. "
+                "Revisa el nombre o la placa; no guardé la lectura.")
 
     if auto is None:
         if _sarcasmo_activo(kb):
@@ -1395,6 +1440,56 @@ def _opcion_menu(norm):
 
 
 _LECTURA_RE = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d{3,7})$")
+
+# «Odómetro Versa Acero 153738 km», «153,738 km del versa acero».
+_RE_KM_TEXTO = re.compile(
+    r"\b(?:odometero|odometro|odómetro|kilometraje|kilometros|kilómetros|km)\b",
+    re.I)
+_RE_NUM_KM = re.compile(r"\b\d{1,3}(?:,\d{3})+\b|\b\d{3,7}\b")
+_PALABRAS_KM = frozenset((
+    "odometro", "odómetro", "odometero", "kilometraje", "kilometros",
+    "kilómetros", "km",
+    "el", "la", "los", "las", "de", "del", "al", "mi", "mis", "auto", "carro",
+    "vehiculo", "vehículo", "marca", "modelo", "es", "son", "esta", "está",
+    "tiene", "marcó", "marco", "registra", "registrar", "pon", "ponle",
+    "para", "con", "en", "y", "son", "van", "lleva", "lectura", "actual",
+    "actuales", "numero", "número",
+))
+
+
+def _lectura_con_vehiculo(crudo):
+    """
+    Interpreta una lectura con nombre de auto.
+
+    Devuelve `(kilometros, texto_vehiculo)` o `(None, "")`. Exige una palabra
+    de kilómetros y que el mensaje no sea una pregunta; así «¿cuántos km tiene
+    el versa?» no se guarda como lectura.
+    """
+    texto = str(crudo or "").strip()
+    if not texto or "?" in texto:
+        return None, ""
+    bajo = _normalizar(texto)
+    if not _RE_KM_TEXTO.search(bajo):
+        return None, ""
+    if any(p in bajo.split() for p in ("cuanto", "cuantos", "cuánto", "cuántos",
+                                       "cual", "cuál", "cuando", "cuándo")):
+        return None, ""
+    numeros = _RE_NUM_KM.findall(texto)
+    if not numeros:
+        return None, ""
+    crudo_num = numeros[0].replace(",", "")
+    if not (3 <= len(crudo_num) <= 7):
+        return None, ""
+    try:
+        lectura = int(crudo_num)
+    except ValueError:
+        return None, ""
+    vehiculo = []
+    for palabra in re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+", texto):
+        if _normalizar(palabra) in _PALABRAS_KM:
+            continue
+        vehiculo.append(palabra)
+    return lectura, " ".join(vehiculo).strip()[:60]
 
 
 def _lectura_kilometros(crudo):
@@ -1994,6 +2089,10 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     # Un numero solo es la lectura del odometro de un usuario registrado. Va
     # antes que el menu: escribir "179679" no es pedir informacion.
     if persona:
+        lectura, vehiculo_texto = _lectura_con_vehiculo(crudo)
+        if lectura is not None:
+            return _respuesta_lectura(lectura, persona, kb, conn,
+                                      vehiculo_texto=vehiculo_texto or None)
         lectura = _lectura_kilometros(crudo)
         if lectura is not None:
             return _respuesta_lectura(lectura, persona, kb, conn)

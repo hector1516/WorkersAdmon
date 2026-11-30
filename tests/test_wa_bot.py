@@ -100,6 +100,20 @@ class BotWa(unittest.TestCase):
                                 conn=conn)
 
     # ── desconocido ──────────────────────────────────────────────────────────
+    def test_lectura_con_vehiculo_en_una_frase(self):
+        self.assertEqual(
+            wa_bot._lectura_con_vehiculo("Odometero versa acero 153738 km"),
+            (153738, "versa acero"))
+        self.assertEqual(
+            wa_bot._lectura_con_vehiculo("153,738 km del versa acero"),
+            (153738, "versa acero"))
+
+    def test_pregunta_de_kilometros_no_se_guarda(self):
+        lectura, vehiculo = wa_bot._lectura_con_vehiculo(
+            "¿cuántos km tiene el versa acero?")
+        self.assertIsNone(lectura)
+        self.assertEqual(vehiculo, "")
+
     def test_cortesia_sola_no_consume_ia(self):
         r = self.responder("muchas gracias")
         self.assertIn("Con gusto", r)
