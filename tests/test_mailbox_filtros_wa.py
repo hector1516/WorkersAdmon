@@ -238,6 +238,30 @@ class TestNotificarWa(unittest.TestCase):
                             for q in sentencias if "AVISOSWA" in q))
 
 
+class TestCoincidenciaFrom(unittest.TestCase):
+    def test_from_igual_compara_el_correo_no_el_nombre(self):
+        mensaje = {
+            "RemitenteNombre": "sales@hunsn.com",
+            "RemitenteEmail": "sales@hunsn.com",
+        }
+        regla_from = {
+            "Id": 27, "Campo": "FROM", "Operador": "IGUAL",
+            "Valor": "sales@hunsn.com",
+        }
+        self.assertTrue(filtros.coincide(mensaje, regla_from))
+
+    def test_from_igual_no_confunde_otro_remitente(self):
+        mensaje = {
+            "RemitenteNombre": "otro",
+            "RemitenteEmail": "otro@hunsn.com",
+        }
+        regla_from = {
+            "Id": 27, "Campo": "FROM", "Operador": "IGUAL",
+            "Valor": "sales@hunsn.com",
+        }
+        self.assertFalse(filtros.coincide(mensaje, regla_from))
+
+
 class TestContratoResumen(unittest.TestCase):
     def test_resumen_conserva_las_llaves_anteriores(self):
         doble = Doble([regla()])

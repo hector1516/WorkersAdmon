@@ -88,6 +88,12 @@ def _valor_de_campo(mensaje: dict, campo: str) -> str:
     return ""
 
 
+def _parece_correo(valor: str) -> bool:
+    """True si el patrón es un correo suelto, sin nombre ni ``<...>``."""
+    return ("@" in valor and " " not in valor
+            and "<" not in valor and ">" not in valor)
+
+
 def coincide(mensaje: dict, regla: dict) -> bool:
     """
     ¿La regla matchea este mensaje?
@@ -119,6 +125,12 @@ def coincide(mensaje: dict, regla: dict) -> bool:
     if operador == "CONTIENE":
         return hay_patron in hay_texto
     if operador == "IGUAL":
+        # FROM se compara contra "Nombre correo", así que un IGUAL con
+        # "sales@hunsn.com" nunca coincidía. Si el patrón es un correo suelto,
+        # la igualdad se hace contra RemitenteEmail; el nombre no participa.
+        if (regla.get("Campo") or "").upper() == "FROM" and _parece_correo(patron):
+            correo = (mensaje.get("RemitenteEmail") or "").strip().lower()
+            return correo == hay_patron
         return hay_texto == hay_patron
     if operador == "EMPIEZA":
         return hay_texto.startswith(hay_patron)
