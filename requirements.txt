@@ -40,6 +40,10 @@ pysmb
 google-generativeai
 google.ai.generativelanguage
 
+# Deteccion de idioma del correo antes de traducir. Es Python puro y no
+# sustituye al modelo: solo evita gastar una llamada en correos ya en espanol.
+langdetect==1.0.9
+
 # --- Solo de este contenedor (Field no los usa) ------------------------------
 qrcode[pil]        # imagen QR de los vales (govale_vouchers_worker)
 supervisor         # el panel corre bajo supervisor

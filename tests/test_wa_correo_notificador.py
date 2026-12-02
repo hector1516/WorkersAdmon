@@ -86,8 +86,10 @@ class OpenwaFalso:
 
 
 class IaFalsa:
-    def __init__(self, resumen="El cliente pide una factura.", falla=False):
+    def __init__(self, resumen="El cliente pide una factura.",
+                 traduccion=None, falla=False):
         self.resumen = resumen
+        self.traduccion = traduccion
         self.falla = falla
         self.pedidos = []
 
@@ -98,6 +100,8 @@ class IaFalsa:
         self.pedidos.append({"sistema": sistema, "texto": texto})
         if self.falla:
             raise RuntimeError("sin cupo")
+        if "traduce" in sistema.lower():
+            return self.traduccion if self.traduccion is not None else texto
         return self.resumen
 
 
@@ -173,7 +177,7 @@ def _pdf(**kw):
 
 class Base(unittest.TestCase):
     def preparar(self, avisos=None, mensaje=None, adjuntos=(), html="<p>Hola</p>",
-                 ia=None, uso=None, ow=None, imap=None):
+                 ia=None, uso=None, ow=None, imap=None, idioma="es"):
         self.bd = BdFalsa(avisos or [_aviso()], mensaje or _mensaje(),
                           adjuntos)
         self.ow = ow or OpenwaFalso()
@@ -185,7 +189,7 @@ class Base(unittest.TestCase):
 
         previos = {nombre: getattr(worker, nombre) for nombre in
                    ("db", "ow", "ia", "ia_uso", "almacen", "abrir_cuenta",
-                    "heartbeat")}
+                    "heartbeat", "detectar_idioma")}
         worker.db = self.bd
         worker.ow = self.ow
         worker.ia = self.ia
@@ -193,6 +197,7 @@ class Base(unittest.TestCase):
         worker.almacen = self.almacen
         worker.abrir_cuenta = self._abrir
         worker.heartbeat = lambda *_a, **_k: True
+        worker.detectar_idioma = lambda *_a, **_k: idioma
 
         def restaurar():
             for nombre, valor in previos.items():
@@ -226,6 +231,19 @@ class Texto(Base):
         self.assertIn(cuerpo, texto)
         self.assertNotIn("Resumen generado con IA:", texto)
         self.assertEqual(self.bd.avisos[0]["Estado"], "ENVIADO")
+
+    def test_corto_en_ingles_se_traduce_al_espanol(self):
+        cuerpo = "Hello, please send the invoice for the panel PC."
+        self.preparar(
+            html=f"<p>{cuerpo}</p>", idioma="en",
+            ia=IaFalsa(traduccion="Hola, por favor envía la factura del panel PC."))
+        worker.ciclo()
+        texto = self.texto()
+        self.assertIn("Hola, por favor envía la factura del panel PC.", texto)
+        self.assertNotIn(cuerpo, texto)
+        self.assertNotIn("Resumen generado con IA:", texto)
+        self.assertIn({"proveedor": "openrouter", "motivo": "traduccion",
+                       "ok": True}, self.uso.registros)
 
     def test_largo_usa_ia_y_lo_etiqueta(self):
         cuerpo = "B" * 1300
