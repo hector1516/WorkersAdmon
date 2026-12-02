@@ -36,6 +36,8 @@ class BaseFalsa:
         self.vales = []        # (Id, MontoUnit, FechaSolicitud, IdSolicitante, Estatus)
         self.comprobantes = set()
         self.reportes = []     # (Folio, Fecha, Cliente, Estatus, IdUsuario, Eliminado)
+        self.reportes_sin_firma = []  # (Id, Folio, Fecha, Cliente, Tecnico, Dias)
+        self.acceso_reportes = set()
         self.tickets = []      # (Folio, Descripcion, FechaRegistro, Estacion, IdUsuario)
         self.km = []           # (Kilometros, FechaHora, IdUsuario, IdAutomovil)
         self.materiales = []   # (Folio, IdCliente, Cliente, Contacto, Fecha, Autor,
@@ -64,6 +66,13 @@ class CursorFalso:
 
         if "FROM HUB_CONFIG" in q:
             self.una = (base.config,) if base.config is not None else None
+
+        elif "FROM HUB_USERS" in q and "ACCESOREPORTES" in q:
+            uid = params[0]
+            self.una = (1 if uid in base.acceso_reportes else 0,)
+
+        elif "FROM REPORTESSERVICIO" in q and "FIRMACONFORMIDAD" in q:
+            self.todas = list(base.reportes_sin_firma)
 
         elif "FROM HUB_SOLICITUDVALES" in q:
             yo = params[0]
@@ -360,6 +369,30 @@ class ConsultasWa(unittest.TestCase):
         self.base.error = RuntimeError("sin SQL Server")
         r = self.responder("mis vales")
         self.assertEqual(r, wa_consultas.MENSAJE_ERROR)
+
+
+class ReportesSinFirma(ConsultasWa):
+    def test_sin_permiso_no_lista_los_de_todos(self):
+        self.base.reportes_sin_firma = [
+            (94, "RS-00094", datetime(2026, 11, 10), "Cliente", "Técnico", 12),
+        ]
+        r = self.responder("dime cuáles son los reportes sin firma")
+        self.assertIn("permiso", r.lower())
+        self.assertNotIn("RS-00094", r)
+
+    def test_autorizado_ve_todos_los_reportes_sin_firma(self):
+        self.base.acceso_reportes = {AUTORIZADO}
+        self.base.reportes_sin_firma = [
+            (94, "RS-00094", datetime(2026, 11, 10), "Cliente Uno", "Técnico A", 12),
+            (95, "RS-00095", datetime(2026, 11, 18), "Cliente Dos", "Técnico B", 4),
+        ]
+        r = self.responder("dime cuáles son los reportes sin firma",
+                           usuario=AUTORIZADO)
+        self.assertIn("RS-00094", r)
+        self.assertIn("Cliente Uno", r)
+        self.assertIn("Técnico A", r)
+        self.assertIn("RS-00095", r)
+        self.assertIn("Ver en Field", r)
 
 
 class IntegracionConBot(unittest.TestCase):

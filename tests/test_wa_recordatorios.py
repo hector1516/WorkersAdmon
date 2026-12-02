@@ -92,6 +92,13 @@ class CursorFalso:
                                     "dia": dia, "enviado": enviado,
                                     "ok": bool(ok), "detalle": detalle})
 
+        elif q.startswith("UPDATE HUB_WARECORDATORIOS SET OK = 1"):
+            tipo, clave, uid, dia = p
+            for r in b.recordatorios:
+                if (r["tipo"] == tipo and r["clave"] == clave
+                        and r["uid"] == uid and r["dia"] == dia):
+                    r["ok"] = True
+
         elif "FROM HUB_WARECORDATORIOS" in q:
             self._recordatorios(q, p)
 
@@ -154,6 +161,12 @@ class CursorFalso:
             self.una = (sum(1 for r in b.recordatorios
                             if r["tipo"] == "KM" and r["clave"] == clave
                             and r["uid"] == uid and r["dia"] > desde),)
+
+        elif "OK = 1" in q and len(p) == 3:
+            tipo, clave, uid = p
+            self.una = (sum(1 for r in b.recordatorios
+                            if r["tipo"] == tipo and r["clave"] == clave
+                            and r["uid"] == uid and r["ok"]),)
 
         else:
             tipo, clave, uid, dia = p
@@ -373,9 +386,8 @@ class Vales(unittest.TestCase):
         self.assertEqual(segundo, 0)
         self.assertEqual(len(base.recordatorios), 1)
 
-    def test_al_dia_siguiente_si_puede_repetir(self):
-        # Sigue pendiente y dentro del tope: mañana toca otra vez (antes las
-        # 48 h lo bloqueaban).
+    def test_al_dia_siguiente_no_repite_si_no_cambio(self):
+        # El vale sigue pendiente, pero el evento es el mismo: no se repite.
         base = self._base()
         base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=13), "GENERADO")]
         viernes = JUEVES + timedelta(days=1)
@@ -384,9 +396,9 @@ class Vales(unittest.TestCase):
         _, segundo = wr.ciclo(ahora=viernes, conn=base, enviar=Envios())
 
         self.assertEqual(primero, 1)
-        self.assertEqual(segundo, 1)
+        self.assertEqual(segundo, 0)
         self.assertEqual([r["dia"] for r in base.recordatorios],
-                         [JUEVES.date(), viernes.date()])
+                         [JUEVES.date()])
 
     def test_a_las_47_horas_no_avisa(self):
         base = self._base()
@@ -425,7 +437,7 @@ class Vales(unittest.TestCase):
         base.vales = [(12, HECTOR, 500, JUEVES - timedelta(hours=49), "GENERADO")]
         for dias in (11, 9, 7):
             base.recordatorios.append({
-                "tipo": "VALE", "clave": f"u{HECTOR}", "uid": HECTOR,
+                "tipo": "VALE", "clave": f"u{HECTOR}:12", "uid": HECTOR,
                 "dia": (JUEVES - timedelta(days=dias)).date(),
                 "enviado": JUEVES - timedelta(days=dias),
                 "ok": True, "detalle": "",
@@ -492,13 +504,14 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(segundo, 0)
         self.assertEqual(len(base.recordatorios), 1)
 
-    def test_km_se_recuerda_cada_dia_hasta_registrar(self):
+    def test_km_si_avisa_la_semana_siguiente(self):
         base = _base_con_hector()
         base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
+        anterior = wr.desde_lunes(JUEVES - timedelta(days=7)).date().isoformat()
         base.recordatorios.append({
-            "tipo": "KM", "clave": "1", "uid": HECTOR,
-            "dia": (JUEVES - timedelta(days=2)).date(),
-            "enviado": JUEVES - timedelta(days=2), "ok": True, "detalle": "",
+            "tipo": "KM", "clave": f"1:{anterior}", "uid": HECTOR,
+            "dia": (JUEVES - timedelta(days=7)).date(),
+            "enviado": JUEVES - timedelta(days=7), "ok": True, "detalle": "",
         })
         envios = Envios()
 
@@ -506,11 +519,12 @@ class Dedupe(unittest.TestCase):
 
         self.assertEqual(enviados, 1)
 
-    def test_km_no_se_repite_el_mismo_dia(self):
+    def test_km_no_se_repite_la_misma_semana(self):
         base = _base_con_hector()
         base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
+        actual = wr.desde_lunes(JUEVES).date().isoformat()
         base.recordatorios.append({
-            "tipo": "KM", "clave": "1", "uid": HECTOR,
+            "tipo": "KM", "clave": f"1:{actual}", "uid": HECTOR,
             "dia": JUEVES.date(),
             "enviado": JUEVES, "ok": True, "detalle": "",
         })

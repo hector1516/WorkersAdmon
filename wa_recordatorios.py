@@ -13,10 +13,10 @@ que dice `HUB_Config`.
 
   1. **KM**: los kilómetros son **semanales**. Si el auto asignado no tiene
      lectura desde el lunes a las 00:00, se le recuerda a su conductor **una vez
-     al día** hasta que la registre.
+     por semana** hasta que la registre.
   2. **VALE**: un vale GENERADO lleva más de `wa_rec_vale_horas` horas sin el
      comprobante (`HUB_OxxoGasTickets`). Se avisa a quien lo solicitó, en un
-     solo mensaje con todos sus vales pendientes, **una vez al día** y como
+     solo mensaje con todos sus vales pendientes, **una vez por evento** y como
      máximo `wa_rec_vale_max` veces por persona. Un vale con más de
      `govale_recordatorio_dias_max` días (default 15) ya no se recuerda: es la
      misma regla de `cron_vales_recordatorios`, y son tickets que no se van a
@@ -134,6 +134,11 @@ SQL_CONTEO_DIA = (
 SQL_YA_HOY = (
     "SELECT COUNT(*) FROM HUB_WaRecordatorios "
     "WHERE Tipo = %s AND Clave = %s AND IdUsuario = %s AND FechaDia = %s"
+)
+
+SQL_YA_EVENTO = (
+    "SELECT COUNT(*) FROM HUB_WaRecordatorios "
+    "WHERE Tipo = %s AND Clave = %s AND IdUsuario = %s AND Ok = 1"
 )
 
 SQL_KM_DEDUPE = (
@@ -392,6 +397,15 @@ def _ya_hoy(conn, tipo, clave, usuario_id, hoy):
         return False
 
 
+def _ya_evento(conn, tipo, clave, usuario_id):
+    """¿Este evento ya se avisó alguna vez? El texto puede cambiar; la clave no."""
+    fila = _una(conn, SQL_YA_EVENTO, (tipo, clave, usuario_id))
+    try:
+        return bool(fila and int(fila[0] or 0))
+    except (TypeError, ValueError):
+        return False
+
+
 def _km_reciente(conn, clave, usuario_id, hoy):
     """¿Ya se le recordó este auto hoy? Es un aviso al día, no cada 3 días."""
     fila = _una(conn, SQL_KM_DEDUPE, (clave, usuario_id, hoy))
@@ -537,9 +551,10 @@ def _candidatos_km(conn, cfg, ahora):
                      f"({str(placas or '').strip()}). "
                      "¿Me pasas la lectura del odómetro?")
 
+        semana = desde_lunes(ahora).date().isoformat()
         salida.append({
             "tipo": "KM",
-            "clave": str(auto_id),
+            "clave": f"{auto_id}:{semana}",
             "usuario_id": usuario_id,
             "telefono": telefono,
             "texto": texto,
@@ -590,9 +605,10 @@ def _candidatos_vales(conn, cfg, ahora):
         else:
             texto = (f"Hola {nombre}, tienes {len(vales)} vales sin comprobante: "
                      + "; ".join(lineas) + ". Mándame las fotos cuando las tengas.")
+        ids = ",".join(str(v[0]) for v in sorted(vales))
         salida.append({
             "tipo": "VALE",
-            "clave": f"u{usuario_id}",
+            "clave": f"u{usuario_id}:{ids}",
             "usuario_id": usuario_id,
             "telefono": telefono,
             "texto": texto,
@@ -805,6 +821,8 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
             if hoy_por_usuario.get(usuario_id, 0) >= cfg["max_dia"]:
                 continue
             if _ya_hoy(conn, candidato["tipo"], candidato["clave"], usuario_id, hoy):
+                continue
+            if _ya_evento(conn, candidato["tipo"], candidato["clave"], usuario_id):
                 continue
             if not _permitido(conn, candidato, cfg, ahora):
                 continue

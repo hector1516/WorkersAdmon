@@ -78,6 +78,13 @@ class CursorFalso:
                              "enviado": enviado, "ok": bool(ok),
                              "detalle": detalle})
 
+        elif q.startswith("UPDATE HUB_WAASISTENCIAAVISOS SET OK = 1"):
+            tipo, uid, dia = p
+            for a in b.avisos:
+                if (a["tipo"] == tipo and a["uid"] == uid
+                        and a["fecha"] == dia):
+                    a["ok"] = True
+
         elif "FROM HUB_WAASISTENCIAAVISOS" in q:
             self._avisos(q, p)
 
@@ -117,6 +124,12 @@ class CursorFalso:
             self.una = (sum(1 for a in b.avisos
                             if a["uid"] == uid and a["fecha"] == dia
                             and a["ok"] and a["tipo"] != "RESUMEN"),)
+        elif "TIPO = 'AUSENCIA_LARGA'" in q:
+            uid, inicio = p
+            self.una = (sum(1 for a in b.avisos
+                            if a["tipo"] == "AUSENCIA_LARGA"
+                            and a["uid"] == uid and a["fecha"] >= inicio
+                            and a["ok"]),)
         elif "AND FECHA = %S" in q:
             tipo, uid, dia = p
             self.una = (sum(1 for a in b.avisos
@@ -258,8 +271,19 @@ class Entrada(unittest.TestCase):
 
 
 class Ausencia(unittest.TestCase):
-    def test_primer_aviso_a_los_150_minutos(self):
+    def test_primer_dia_sin_visita_no_avisa(self):
         base = base_con_hector()
+        envios = Envios()
+
+        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 11, 35),
+                               conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
+        self.assertEqual(base.avisos, [])
+
+    def test_tercer_dia_sin_visita_avisa_con_preocupacion(self):
+        base = base_con_hector()
+        base.escaneos = [(HECTOR, datetime(2026, 11, 23, 9, 0))]
         envios = Envios()
 
         _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 11, 35),
@@ -268,45 +292,26 @@ class Ausencia(unittest.TestCase):
         self.assertEqual(enviados, 1)
         texto = envios.llamadas[0][1]
         self.assertIn("Héctor", texto)
-        self.assertIn("no te he visto hoy", texto)
-        self.assertEqual(base.avisos[0]["tipo"], "AUSENCIA")
+        self.assertIn("3 días", texto)
+        self.assertIn("oficina", texto)
+        self.assertIn("equipo ECCSA", texto)
+        self.assertIn("Estás bien", texto)
+        self.assertEqual(base.avisos[0]["tipo"], "AUSENCIA_LARGA")
 
-    def test_antes_de_los_150_minutos_no_avisa(self):
+    def test_cuarto_dia_no_repite_el_aviso(self):
         base = base_con_hector()
+        base.escaneos = [(HECTOR, datetime(2026, 11, 23, 9, 0))]
         envios = Envios()
 
-        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 11, 29),
-                               conn=base, enviar=envios)
+        _, primero = wa.ciclo(ahora=datetime(2026, 11, 26, 11, 35),
+                              conn=base, enviar=envios)
+        _, segundo = wa.ciclo(ahora=datetime(2026, 11, 27, 11, 35),
+                              conn=base, enviar=envios)
 
-        self.assertEqual(enviados, 0)
-
-    def test_segundo_aviso_a_las_13(self):
-        base = base_con_hector()
-        aviso(base, "AUSENCIA", HECTOR, dia(JUEVES))
-        envios = Envios()
-
-        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 13, 5),
-                               conn=base, enviar=envios)
-
-        self.assertEqual(enviados, 1)
-        texto = envios.llamadas[0][1]
-        self.assertIn("Segundo aviso", texto)
-        self.assertNotIn("dormido", texto)
-        self.assertEqual(base.avisos[-1]["tipo"], "AUSENCIA2")
-
-    def test_tres_ausencias_seguidas_quitan_el_chiste(self):
-        base = base_con_hector()
-        for offset in (1, 2, 3):
-            aviso(base, "AUSENCIA", HECTOR, (JUEVES - timedelta(days=offset)).date())
-        envios = Envios()
-
-        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 11, 35),
-                               conn=base, enviar=envios)
-
-        self.assertEqual(enviados, 1)
-        texto = envios.llamadas[0][1]
-        self.assertIn("no hay registro", texto)
-        self.assertNotIn("dormido", texto)
+        self.assertEqual(primero, 1)
+        self.assertEqual(segundo, 0)
+        self.assertEqual(base.avisos[0]["tipo"], "AUSENCIA_LARGA")
+        self.assertEqual(len(base.avisos), 1)
 
 
 class Horario(unittest.TestCase):

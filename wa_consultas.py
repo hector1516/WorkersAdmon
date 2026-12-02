@@ -80,6 +80,19 @@ SQL_REPORTES = """
     ORDER BY r.Fecha DESC, r.IdReporte DESC
 """
 
+SQL_PERMISO_REPORTES = (
+    "SELECT AccesoReportes FROM HUB_Users WHERE Id = %s"
+)
+
+SQL_REPORTES_SIN_FIRMA = """
+    SELECT TOP 15 r.IdReporte, r.Folio, r.Fecha, r.Cliente, r.Tecnico,
+           DATEDIFF(DAY, r.Fecha, GETDATE()) AS Dias
+    FROM ReportesServicio r
+    WHERE (r.FirmaConformidad IS NULL OR DATALENGTH(r.FirmaConformidad) = 0)
+      AND ISNULL(r.Eliminado, 0) = 0
+    ORDER BY r.Fecha ASC, r.IdReporte ASC
+"""
+
 SQL_TICKETS = """
     SELECT TOP 3 FolioTicket, Descripcion, FechaRegistro, Estacion
     FROM HUB_OxxoGasTickets
@@ -305,7 +318,32 @@ def tema(texto):
 
 # ─── Reportes ────────────────────────────────────────────────────────────────
 
+def _respuesta_reportes_sin_firma(conn, usuario_id):
+    """Lista todos los reportes sin firma, solo para quien tiene AccesoReportes."""
+    permiso = _una(conn, SQL_PERMISO_REPORTES, (usuario_id,))
+    if not permiso or not bool(permiso[0]):
+        return ("No tengo permiso para mostrarte los reportes de todo el "
+                "equipo. Pídeselo a un administrador.")
+    filas = _filas(conn, SQL_REPORTES_SIN_FIRMA, ())
+    if not filas:
+        return "No hay reportes de servicio sin firma."
+
+    lineas = []
+    for fila in filas:
+        folio = str(fila[1] or "").strip() or "(sin folio)"
+        cliente = str(fila[3] or "").strip() or "sin cliente"
+        tecnico = str(fila[4] or "").strip() or "sin técnico"
+        dias = int(fila[5] or 0)
+        lineas.append(f"- {folio} · {_fecha(fila[2])} · {cliente} · "
+                      f"{tecnico} · {dias} día{'s' if dias != 1 else ''}")
+    return ("Reportes de servicio sin firma:\n" + "\n".join(lineas)
+            + f"\nVer en Field: {FIELD_URL}/reportes")
+
+
 def _respuesta_reportes(conn, usuario_id, texto):
+    if ("sin firma" in texto or "pendiente de firma" in texto
+            or "pendientes de firma" in texto):
+        return _respuesta_reportes_sin_firma(conn, usuario_id)
     es_ultimo = bool(re.search(r"\b(?:ultimo|ultima|reciente)\b", texto))
     limite = 1 if es_ultimo else 5
     filas = _filas(conn, SQL_REPORTES.format(n=limite), (usuario_id,))

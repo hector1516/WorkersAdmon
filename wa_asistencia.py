@@ -8,9 +8,9 @@ avisos al **propio empleado**, nunca a su jefe:
 
   1. **ENTRADA**: el primer escaneo del día. Puntual, tarde (con memoria del
      día anterior y de la semana) o temprano.
-  2. **AUSENCIA**: a los `wa_asist_ausencia_min` minutos de la hora de entrada
-     (150 por omisión: 08:00 → 10:30; 09:00 → 11:30) y un segundo aviso a las
-     13:00. Máximo dos.
+  2. **AUSENCIA LARGA**: solo después de 3 días naturales seguidos sin un
+     escaneo en la oficina. Es un solo mensaje por racha, con preocupación y
+     preguntando si la persona está bien. No hay aviso diario ni segundo aviso.
   3. **SALIDA**: cuando lleva `wa_asist_salida_gap_min` minutos sin escaneo
      pasadas las 17:00 (el sábado y el domingo, 30 minutos antes de la salida
      del turno). Si el último escaneo fue 15 minutos o más antes de la hora de
@@ -68,9 +68,6 @@ WA_ASIST_CICLO_SEG = max(60, int(os.environ.get("WA_ASIST_CICLO_SEG") or 300))
 VENTANA_INICIO = 8 * 60
 VENTANA_FIN = 19 * 60 + 30
 VENTANA_FIN_SABADO = 14 * 60 + 30
-
-# Hora del segundo aviso de ausencia.
-SEGUNDA_AUSENCIA = 13 * 60
 
 # Salida: a partir de esta hora se mide el hueco sin escaneo. Entre semana la
 # gente se queda después de su hora; el fin de semana la jornada acaba antes,
@@ -179,11 +176,10 @@ SQL_HIST_TIPO = (
     "WHERE Tipo = %s AND IdUsuario = %s AND Ok = 1"
 )
 
-SQL_ABS_DIAS = (
-    "SELECT DISTINCT Fecha FROM HUB_WaAsistenciaAvisos "
-    "WHERE IdUsuario = %s AND Tipo IN ('AUSENCIA', 'AUSENCIA2') "
-    "  AND Fecha < %s AND Ok = 1 "
-    "ORDER BY Fecha DESC"
+SQL_AVISO_AUSENCIA_LARGA = (
+    "SELECT COUNT(*) FROM HUB_WaAsistenciaAvisos "
+    "WHERE Tipo = 'AUSENCIA_LARGA' AND IdUsuario = %s "
+    "  AND Fecha >= %s AND Ok = 1"
 )
 
 SQL_INSERT = (
@@ -213,15 +209,11 @@ FRASES_TEMPRANA = (
     "{nombre}, {hora}. ¿Insomnio o entusiasmo?",
 )
 
-FRASES_AUSENCIA = (
-    "{nombre}, no te he visto hoy. ¿Vienes o te quedaste dormido?",
-    "{nombre}, hoy no has pasado por la red. ¿Todo bien?",
-    "{nombre}, sigo sin verte. ¿Nos avisas?",
-)
-
-FRASES_AUSENCIA2 = (
-    "{nombre}, sin registro hoy. Segundo aviso.",
-    "{nombre}, segundo aviso: no hay escaneo tuyo el día de hoy.",
+FRASES_AUSENCIA_LARGA = (
+    "{nombre}, ya van {dias} días sin verte por la oficina. El equipo ECCSA "
+    "se preocupa por ti. ¿Estás bien? Cuando puedas, pásate a saludar.",
+    "{nombre}, llevas {dias} días sin pasar por la oficina. No es un regaño: "
+    "el equipo ECCSA se preocupa. ¿Todo bien? Date una vuelta cuando puedas.",
 )
 
 FRASES_SALIDA = (
@@ -241,8 +233,10 @@ NEUTRAL_SALIDA = "{nombre}, salida registrada a las {hora}."
 NEUTRAL_SALIDA_TEMPRANA = (
     "{nombre}, salida registrada a las {hora}, antes de la hora de salida."
 )
-NEUTRAL_AUSENCIA = "{nombre}, no hay registro de tu entrada el día de hoy."
-NEUTRAL_AUSENCIA2 = "{nombre}, segundo aviso: sin escaneo registrado hoy."
+NEUTRAL_AUSENCIA_LARGA = (
+    "{nombre}, llevas {dias} días sin registro de visita a la oficina. "
+    "El equipo ECCSA se preocupa por ti. ¿Estás bien?"
+)
 
 
 # ── Utilidades ───────────────────────────────────────────────────────────────
@@ -464,38 +458,41 @@ def _fue_tarde(conn, usuario_id, dia, tolerancia_min):
     return escaneos[0] > esperada + timedelta(minutes=tolerancia_min)
 
 
+def racha_ausencia(conn, usuario_id, hoy):
+    """
+    `(dias, inicio)` desde la última visita a la oficina.
+
+    `dias` son días naturales completos sin un escaneo. `inicio` es el primer
+    día sin visita y sirve para saber si esa racha ya generó su aviso. Si no
+    hay ninguna visita registrada, devuelve `(0, None)`: no se inventa una
+    fecha de referencia para una persona nueva.
+    """
+    desde = datetime.combine(hoy - timedelta(days=30), hora_del_dia.min)
+    hasta = datetime.combine(hoy, hora_del_dia.min)
+    presentes = _primera_por_dia(conn, usuario_id, desde, hasta)
+    if not presentes:
+        return 0, None
+
+    ultima = max(presentes)
+    dias = max(0, (hoy - ultima).days)
+    return dias, ultima + timedelta(days=1)
+
+
 def _ausencias_seguidas(conn, usuario_id, hoy):
-    """
-    ¿Hay tres o más días de trabajo ausente justo antes de hoy?
+    """True si hay tres o más días naturales sin visita antes de hoy."""
+    dias, _inicio = racha_ausencia(conn, usuario_id, hoy)
+    return dias >= 3
 
-    Se camina hacia atrás desde ayer; los días de descanso no cortan la racha
-    ni cuentan. Diez días es suficiente para encontrar tres laborables.
-    """
-    try:
-        filas = _filas(conn, SQL_ABS_DIAS, (usuario_id, hoy))
-    except Exception as exc:
-        _log(f"sin historial de ausencias de {usuario_id}: {exc}")
+
+def _ausencia_larga_avisada(conn, usuario_id, inicio):
+    """¿Esta misma racha ya mandó su aviso de preocupación?"""
+    if not inicio:
         return False
-
-    ausentes = set()
-    for fila in filas:
-        valor = fila[0] if fila else None
-        if isinstance(valor, datetime):
-            valor = valor.date()
-        if isinstance(valor, date):
-            ausentes.add(valor)
-
-    consecutivas = 0
-    dia = hoy - timedelta(days=1)
-    for _ in range(10):
-        if consecutivas >= 3:
-            return True
-        if dia in ausentes:
-            consecutivas += 1
-        elif horario_dia(conn, usuario_id, dia) is not None:
-            break               # día laborable sin ausencia: se corta la racha
-        dia -= timedelta(days=1)
-    return consecutivas >= 3
+    fila = _una(conn, SQL_AVISO_AUSENCIA_LARGA, (usuario_id, inicio))
+    try:
+        return bool(fila and int(fila[0] or 0))
+    except (TypeError, ValueError):
+        return False
 
 
 def _permitir_humor(conn, usuario_id, ahora):
@@ -565,14 +562,17 @@ def texto_salida(conn, usuario_id, nombre, ultimo, salida_esperada, hoy, ahora):
     return _frase(FRASES_SALIDA, historial).format(nombre=nombre, hora=hora)
 
 
-def texto_ausencia(conn, usuario_id, nombre, hoy, ahora, segundo=False):
-    humor = _permitir_humor(conn, usuario_id, ahora)
-    historial = _hist_tipo(conn, usuario_id, "AUSENCIA2" if segundo else "AUSENCIA")
-    if not humor:
-        plantilla = NEUTRAL_AUSENCIA2 if segundo else NEUTRAL_AUSENCIA
-        return plantilla.format(nombre=nombre)
-    lista = FRASES_AUSENCIA2 if segundo else FRASES_AUSENCIA
-    return _frase(lista, historial).format(nombre=nombre)
+def texto_ausencia_larga(conn, usuario_id, nombre, dias, ahora):
+    """
+    Mensaje de preocupación por una ausencia de varios días.
+
+    No usa humor: a partir de tres días el tono es de cuidado, no de broma.
+    """
+    if ahora.hour >= 20:
+        return NEUTRAL_AUSENCIA_LARGA.format(nombre=nombre, dias=dias)
+    historial = _hist_tipo(conn, usuario_id, "AUSENCIA_LARGA")
+    return _frase(FRASES_AUSENCIA_LARGA, historial).format(
+        nombre=nombre, dias=dias)
 
 
 def texto_resumen(nombre, dias, tardes, racha):
@@ -791,18 +791,17 @@ def atender_usuario(conn, fila, cfg, ahora, enviar):
                               esperada, hoy, tolerancia_min, ahora)
         intentar("ENTRADA", texto, f"entrada {_hm(escaneos[0])}")
 
-    # 2) Ausencia: primer aviso a los `ausencia_min` y segundo a las 13:00.
+    # 2) Ausencia larga: solo después de tres días laborables seguidos sin
+    #    visita. Un mensaje por racha; no hay aviso diario ni segundo aviso.
     if not escaneos:
         limite = datetime.combine(hoy, esperada) + timedelta(
             minutes=cfg["ausencia_min"])
-        if ahora >= limite and not _ya_hoy(conn, "AUSENCIA", usuario_id, hoy):
-            texto = texto_ausencia(conn, usuario_id, nombre, hoy, ahora)
-            intentar("AUSENCIA", texto, "sin escaneo")
-        elif (ahora.hour * 60 + ahora.minute >= SEGUNDA_AUSENCIA
-              and _ya_hoy(conn, "AUSENCIA", usuario_id, hoy)):
-            texto = texto_ausencia(conn, usuario_id, nombre, hoy, ahora,
-                                   segundo=True)
-            intentar("AUSENCIA2", texto, "sin escaneo (segundo)")
+        dias, inicio = racha_ausencia(conn, usuario_id, hoy)
+        if (ahora >= limite and dias >= 3
+                and not _ausencia_larga_avisada(conn, usuario_id, inicio)):
+            texto = texto_ausencia_larga(conn, usuario_id, nombre, dias, ahora)
+            intentar("AUSENCIA_LARGA", texto,
+                     f"{dias} dias sin visita a la oficina")
 
     # 3) Salida: 30 minutos sin escaneo pasada la hora de corte del día
     #    (17:00 entre semana; el fin de semana, 30 min antes de la salida).
