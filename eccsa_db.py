@@ -7049,8 +7049,13 @@ def vale_exists_in_cache(qr_code):
 
 def upsert_vale_cache(qr_code, voucher_id=None, monto=0, saldo=0,
                       estatus='Desconocido', contacto='', empresa='',
-                      qr_image=None):
-    """Inserta o actualiza un vale en el cache de Go Vale."""
+                      qr_image=None, fecha_creacion=None):
+    """Inserta o actualiza un vale en el cache de Go Vale.
+
+    `fecha_creacion` es la fecha real que muestra la lista de Go Vale. Si no
+    viene, se conserva la que ya hubiera y, en una fila nueva, se usa la fecha
+    de sincronización como respaldo.
+    """
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
@@ -7062,18 +7067,104 @@ def upsert_vale_cache(qr_code, voucher_id=None, monto=0, saldo=0,
                         UPDATE SET Monto = %s, Saldo = %s, Estatus = %s,
                                    Contacto = %s, Empresa = %s,
                                    QrImage = ISNULL(%s, target.QrImage),
+                                   FechaCreacionGoVale = COALESCE(%s, target.FechaCreacionGoVale),
                                    FechaSincronizado = GETDATE()
                     WHEN NOT MATCHED THEN
                         INSERT (QrCode, VoucherId, Monto, Saldo, Estatus,
                                 Contacto, Empresa, QrImage, FechaCreacionGoVale, FechaSincronizado)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, GETDATE(), GETDATE());
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, GETDATE()), GETDATE());
                 """, (qr_code, monto, saldo, estatus, contacto, empresa,
-                      qr_image, qr_code, voucher_id, monto, saldo, estatus,
-                      contacto, empresa, qr_image))
+                      qr_image, fecha_creacion, qr_code, voucher_id, monto,
+                      saldo, estatus, contacto, empresa, qr_image,
+                      fecha_creacion))
                 conn.commit()
                 return cur.rowcount > 0
     except Exception as e:
         print(f"Error upsert_vale_cache: {e}")
+        return False
+
+
+def actualizar_creacion_vale(qr_code, fecha_creacion):
+    """Actualiza solo la fecha de creación que trae la lista de Go Vale."""
+    if not fecha_creacion:
+        return False
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE HUB_OxxoGas_VouchersCache "
+                    "SET FechaCreacionGoVale = %s, FechaSincronizado = GETDATE() "
+                    "WHERE QrCode = %s",
+                    (fecha_creacion, str(qr_code).strip()),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+    except Exception as e:
+        print(f"Error actualizar_creacion_vale: {e}")
+        return False
+
+
+def get_vales_para_detalle(limite=8):
+    """Folios de vales cuyo detalle toca revisar, del más reciente al más viejo."""
+    try:
+        limite = max(1, min(50, int(limite)))
+    except (TypeError, ValueError):
+        limite = 8
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT TOP (%s) QrCode "
+                    "FROM HUB_OxxoGas_VouchersCache "
+                    "WHERE QrCode IS NOT NULL AND LTRIM(RTRIM(QrCode)) <> '' "
+                    "  AND (FechaDetalleGoVale IS NULL "
+                    "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE())) "
+                    "ORDER BY CASE WHEN FechaUsoGoVale IS NULL THEN 0 ELSE 1 END, "
+                    "         FechaSincronizado DESC"
+                    % int(limite)
+                )
+                return [str(r[0]).strip() for r in (cur.fetchall() or [])
+                        if r and r[0]]
+    except Exception as e:
+        print(f"Error get_vales_para_detalle: {e}")
+        return []
+
+
+def actualizar_detalle_vale(qr_code, fecha_creacion=None, fecha_envio=None,
+                            fecha_uso=None):
+    """Guarda las fechas reales del detalle de Go Vale."""
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE HUB_OxxoGas_VouchersCache
+                    SET FechaCreacionGoVale = COALESCE(%s, FechaCreacionGoVale),
+                        FechaEnvioGoVale = COALESCE(%s, FechaEnvioGoVale),
+                        FechaUsoGoVale = COALESCE(%s, FechaUsoGoVale),
+                        FechaDetalleGoVale = GETDATE()
+                    WHERE QrCode = %s
+                """, (fecha_creacion, fecha_envio, fecha_uso, str(qr_code).strip()))
+                conn.commit()
+                return cur.rowcount > 0
+    except Exception as e:
+        print(f"Error actualizar_detalle_vale: {e}")
+        return False
+
+
+def marcar_detalle_vale(qr_code):
+    """Marca el detalle como visitado aunque no trajera movimientos legibles."""
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE HUB_OxxoGas_VouchersCache "
+                    "SET FechaDetalleGoVale = GETDATE() WHERE QrCode = %s",
+                    (str(qr_code).strip(),),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+    except Exception as e:
+        print(f"Error marcar_detalle_vale: {e}")
         return False
 
 

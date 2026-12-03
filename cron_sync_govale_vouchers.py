@@ -15,9 +15,18 @@ y los vincula con solicitudes HUB pendientes.
 import time
 import os
 import sys
+from datetime import datetime
 sys.path.insert(0, '/app')
 
 import eccsa_db as db
+
+
+def _fecha_govale(valor):
+    """Fecha `dd/mm/aaaa` de la lista de Go Vale, o None."""
+    try:
+        return datetime.strptime(str(valor or "").strip(), "%d/%m/%Y")
+    except (TypeError, ValueError):
+        return None
 
 
 def generate_qr_image(qr_code_string):
@@ -268,13 +277,18 @@ def sync_vales():
             try:
                 # El folio ES el código que se escanea en la estación.
                 qr_code = vale['folio']
+                fecha_lista = _fecha_govale(vale.get('fecha'))
                 if db.vale_exists_in_cache(qr_code):
+                    # No se toca el saldo: la lista de Go Vale no distingue
+                    # activos de usados y el cache ya tiene el saldo real.
+                    db.actualizar_creacion_vale(qr_code, fecha_lista)
                     continue
                 monto = vale['monto']
                 qr_image = generate_qr_image(qr_code)
                 ok = db.upsert_vale_cache(
                     qr_code=qr_code, voucher_id=None, monto=monto, saldo=monto,
-                    estatus='Activo', contacto='', empresa='', qr_image=qr_image)
+                    estatus='Activo', contacto='', empresa='', qr_image=qr_image,
+                    fecha_creacion=_fecha_govale(vale.get('fecha')))
                 if ok:
                     nuevos += 1
                     print(f"[govale_sync] Nuevo vale: {qr_code} (${monto})")
@@ -283,6 +297,17 @@ def sync_vales():
                 continue
 
         _anotar_lectura(len(vales_leidos))
+
+        # Fechas reales del detalle: Creación, Envío y Redención (uso).
+        # Se hace en lotes pequeños; el resto queda para los siguientes ciclos.
+        try:
+            from govale_detalle import sincronizar_detalles
+            lote = int(os.getenv("GOVALE_DETALLE_LOTE", "8"))
+            actualizados = sincronizar_detalles(page, limite=lote)
+            print(f"[govale_sync] detalles actualizados: {actualizados}")
+        except Exception as exc:
+            print(f"[govale_sync] no se pudieron leer detalles: "
+                  f"{type(exc).__name__}: {exc}")
         wlog("govale_vouchers_worker", f"Sync: {nuevos} nuevos, {sin_qr} sin código",
              detalle=f"de {len(vales_leidos)} vales")
 
