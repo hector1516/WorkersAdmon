@@ -93,7 +93,7 @@ def _abrir_detalle(page, folio):
     if not abierto:
         return None
 
-    for _ in range(16):
+    for _ in range(40):
         try:
             texto = page.inner_text("body")
         except Exception:
@@ -112,8 +112,12 @@ def _volver_lista(page):
         pass
 
 
-def sincronizar_detalles(page, limite=8):
-    """Sincroniza un lote de detalles pendientes. Devuelve cuántos actualizó."""
+def sincronizar_detalles(page, limite=8, folios=None):
+    """Sincroniza un lote de detalles pendientes. Devuelve cuántos actualizó.
+
+    `folios` son los que la página tiene visibles. Si se omiten, se usan los
+    pendientes de toda la cache para el relleno histórico.
+    """
     import eccsa_db as db
 
     try:
@@ -124,7 +128,7 @@ def sincronizar_detalles(page, limite=8):
         return 0
 
     try:
-        folios = db.get_vales_para_detalle(limite)
+        folios = db.get_vales_para_detalle(limite, folios=folios)
     except Exception as exc:
         print(f"[govale_detalle] no pude leer pendientes: {exc}")
         return 0

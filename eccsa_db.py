@@ -7104,8 +7104,13 @@ def actualizar_creacion_vale(qr_code, fecha_creacion):
         return False
 
 
-def get_vales_para_detalle(limite=8):
-    """Folios de vales cuyo detalle toca revisar, del más reciente al más viejo."""
+def get_vales_para_detalle(limite=8, folios=None):
+    """Folios de vales cuyo detalle toca revisar.
+
+    `folios` limita la consulta a las filas que la página de Go Vale tiene
+    visibles en ese momento. Sin esa lista se usan los pendientes de toda la
+    cache, que es útil para el relleno histórico.
+    """
     try:
         limite = max(1, min(50, int(limite)))
     except (TypeError, ValueError):
@@ -7113,15 +7118,26 @@ def get_vales_para_detalle(limite=8):
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT TOP (%s) QrCode "
-                    "FROM HUB_OxxoGas_VouchersCache "
+                where = (
                     "WHERE QrCode IS NOT NULL AND LTRIM(RTRIM(QrCode)) <> '' "
                     "  AND (FechaDetalleGoVale IS NULL "
-                    "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE())) "
+                    "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE()))"
+                )
+                args = []
+                if folios:
+                    limpios = [str(f).strip() for f in folios if str(f).strip()]
+                    if not limpios:
+                        return []
+                    marcas = ",".join(["%s"] * len(limpios))
+                    where += f" AND QrCode IN ({marcas})"
+                    args.extend(limpios)
+                cur.execute(
+                    f"SELECT TOP ({limite}) QrCode "
+                    "FROM HUB_OxxoGas_VouchersCache "
+                    f"{where} "
                     "ORDER BY CASE WHEN FechaUsoGoVale IS NULL THEN 0 ELSE 1 END, "
-                    "         FechaSincronizado DESC"
-                    % int(limite)
+                    "         FechaSincronizado DESC",
+                    tuple(args),
                 )
                 return [str(r[0]).strip() for r in (cur.fetchall() or [])
                         if r and r[0]]

@@ -303,7 +303,9 @@ def sync_vales():
         try:
             from govale_detalle import sincronizar_detalles
             lote = int(os.getenv("GOVALE_DETALLE_LOTE", "8"))
-            actualizados = sincronizar_detalles(page, limite=lote)
+            actualizados = sincronizar_detalles(
+                page, limite=lote,
+                folios=[v.get('folio') for v in vales_leidos])
             print(f"[govale_sync] detalles actualizados: {actualizados}")
         except Exception as exc:
             print(f"[govale_sync] no se pudieron leer detalles: "
