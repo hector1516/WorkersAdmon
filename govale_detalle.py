@@ -98,15 +98,17 @@ def _abrir_detalle(page, folio):
     if not abierto:
         return None
 
-    for _ in range(40):
+    for _ in range(60):
         try:
             texto = page.inner_text("body")
         except Exception:
             texto = ""
-        if "Movimientos:" in texto or "Movimientos" in texto:
-            # El detalle pinta primero la cabecera y luego los movimientos.
-            # Se espera un momento para no guardar solo la fecha de creación.
-            time.sleep(2)
+        # El detalle pinta primero la cabecera y luego los movimientos. Se
+        # espera hasta que aparezca al menos una hora; si no, se guardaría solo
+        # la fecha (00:00) y perdería la hora real.
+        if ("Movimientos" in texto and
+                re.search(r"\d{2}/\d{2}/\d{4}\s*-\s*\d{2}:\d{2}", texto)):
+            time.sleep(1)
             try:
                 return page.inner_text("body")
             except Exception:
