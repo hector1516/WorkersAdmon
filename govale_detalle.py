@@ -118,11 +118,24 @@ def _abrir_detalle(page, folio):
 def _volver_lista(page):
     try:
         page.goto(URL_VALES, wait_until="domcontentloaded", timeout=60000)
+        time.sleep(4)
+        # La ruta directa no siempre dispara el listado: el botón Vales es el
+        # que monta la tabla. Se pulsa de nuevo para el siguiente folio.
+        try:
+            page.evaluate(
+                """() => {
+                    const b = [...document.querySelectorAll('li button')]
+                        .find(x => (x.innerText || '').trim() === 'Vales');
+                    if (b) b.click();
+                }"""
+            )
+        except Exception:
+            pass
         try:
             page.wait_for_selector(".containerQrs", timeout=30000)
         except Exception:
             pass
-        time.sleep(3)
+        time.sleep(5)
     except Exception:
         pass
 
