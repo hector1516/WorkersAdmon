@@ -142,7 +142,7 @@ def _volver_lista(page):
         pass
 
 
-def sincronizar_detalles(page, limite=8, folios=None):
+def sincronizar_detalles(page, limite=12, folios=None):
     """Sincroniza un lote de detalles pendientes. Devuelve cuántos actualizó.
 
     `folios` son los que la página tiene visibles. Si se omiten, se usan los

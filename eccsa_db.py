@@ -7104,7 +7104,7 @@ def actualizar_creacion_vale(qr_code, fecha_creacion):
         return False
 
 
-def get_vales_para_detalle(limite=8, folios=None):
+def get_vales_para_detalle(limite=12, folios=None):
     """Folios de vales cuyo detalle toca revisar.
 
     `folios` limita la consulta a las filas que la página de Go Vale tiene

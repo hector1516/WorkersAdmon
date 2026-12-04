@@ -302,7 +302,7 @@ def sync_vales():
         # Se hace en lotes pequeños; el resto queda para los siguientes ciclos.
         try:
             from govale_detalle import sincronizar_detalles
-            lote = int(os.getenv("GOVALE_DETALLE_LOTE", "8"))
+            lote = int(os.getenv("GOVALE_DETALLE_LOTE", "12"))
             actualizados = sincronizar_detalles(
                 page, limite=lote,
                 folios=[v.get('folio') for v in vales_leidos])
