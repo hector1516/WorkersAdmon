@@ -72,24 +72,29 @@ def parsear_detalle(texto):
 
 def _abrir_detalle(page, folio):
     """Abre el detalle de un folio en la lista y devuelve el texto visible."""
-    try:
-        abierto = page.evaluate(
-            """(folio) => {
-                const el = [...document.querySelectorAll('*')].find(
-                    e => e.children.length === 0
-                      && (e.innerText || '').trim() === folio
-                );
-                if (!el) return false;
-                const row = el.closest('tr');
-                const boton = row && row.querySelector('button.icon-button');
-                if (!boton) return false;
-                boton.click();
-                return true;
-            }""",
-            str(folio),
-        )
-    except Exception:
-        abierto = False
+    abierto = False
+    for _ in range(24):
+        try:
+            abierto = page.evaluate(
+                """(folio) => {
+                    const el = [...document.querySelectorAll('*')].find(
+                        e => e.children.length === 0
+                          && (e.innerText || '').trim() === folio
+                    );
+                    if (!el) return false;
+                    const row = el.closest('tr');
+                    const boton = row && row.querySelector('button.icon-button');
+                    if (!boton) return false;
+                    boton.click();
+                    return true;
+                }""",
+                str(folio),
+            )
+        except Exception:
+            abierto = False
+        if abierto:
+            break
+        time.sleep(0.5)
     if not abierto:
         return None
 
@@ -99,7 +104,13 @@ def _abrir_detalle(page, folio):
         except Exception:
             texto = ""
         if "Movimientos:" in texto or "Movimientos" in texto:
-            return texto
+            # El detalle pinta primero la cabecera y luego los movimientos.
+            # Se espera un momento para no guardar solo la fecha de creación.
+            time.sleep(2)
+            try:
+                return page.inner_text("body")
+            except Exception:
+                return texto
         time.sleep(0.5)
     return None
 
