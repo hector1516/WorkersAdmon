@@ -107,7 +107,11 @@ def _abrir_detalle(page, folio):
 def _volver_lista(page):
     try:
         page.goto(URL_VALES, wait_until="domcontentloaded", timeout=60000)
-        time.sleep(1.5)
+        try:
+            page.wait_for_selector(".containerQrs", timeout=30000)
+        except Exception:
+            pass
+        time.sleep(3)
     except Exception:
         pass
 
