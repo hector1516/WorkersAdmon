@@ -7120,7 +7120,8 @@ def get_vales_para_detalle(limite=8, folios=None):
             with conn.cursor() as cur:
                 where = (
                     "WHERE QrCode IS NOT NULL AND LTRIM(RTRIM(QrCode)) <> '' "
-                    "  AND (FechaDetalleGoVale IS NULL "
+                    "  AND (FechaUsoGoVale IS NULL "
+                    "       OR FechaDetalleGoVale IS NULL "
                     "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE()))"
                 )
                 args = []
