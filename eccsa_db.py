@@ -7135,8 +7135,7 @@ def get_vales_para_detalle(limite=8, folios=None):
                     f"SELECT TOP ({limite}) QrCode "
                     "FROM HUB_OxxoGas_VouchersCache "
                     f"{where} "
-                    "ORDER BY CASE WHEN FechaUsoGoVale IS NULL THEN 0 ELSE 1 END, "
-                    "         FechaSincronizado DESC",
+                    "ORDER BY FechaCreacionGoVale DESC, FechaSincronizado DESC",
                     tuple(args),
                 )
                 return [str(r[0]).strip() for r in (cur.fetchall() or [])
