@@ -7133,9 +7133,13 @@ def get_vales_para_detalle(limite=8, folios=None):
                     args.extend(limpios)
                 cur.execute(
                     f"SELECT TOP ({limite}) QrCode "
-                    "FROM HUB_OxxoGas_VouchersCache "
+                    "FROM HUB_OxxoGas_VouchersCache C "
                     f"{where} "
-                    "ORDER BY FechaCreacionGoVale DESC, FechaSincronizado DESC",
+                    "ORDER BY CASE WHEN EXISTS ("
+                    "  SELECT 1 FROM HUB_SolicitudVales S "
+                    "  WHERE S.IdValeGoVale = C.QrCode"
+                    ") THEN 0 ELSE 1 END, "
+                    "FechaCreacionGoVale DESC, FechaSincronizado DESC",
                     tuple(args),
                 )
                 return [str(r[0]).strip() for r in (cur.fetchall() or [])
