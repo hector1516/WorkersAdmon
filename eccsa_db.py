@@ -7122,7 +7122,9 @@ def get_vales_para_detalle(limite=12, folios=None):
                     "WHERE QrCode IS NOT NULL AND LTRIM(RTRIM(QrCode)) <> '' "
                     "  AND (FechaUsoGoVale IS NULL "
                     "       OR FechaDetalleGoVale IS NULL "
-                    "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE()))"
+                    "       OR FechaDetalleGoVale < DATEADD(day, -1, GETDATE()) "
+                    "       OR (FechaCreacionGoVale IS NOT NULL "
+                    "           AND FechaCreacionGoVale = CAST(FechaCreacionGoVale AS DATE)))"
                 )
                 args = []
                 if folios:
