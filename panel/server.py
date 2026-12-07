@@ -172,11 +172,9 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _csrf(self):
-        """Token de doble envío: reusa la cookie si existe, si no lo genera."""
-        token = auth.read_cookie(self.headers.get("Cookie"), config.CSRF_COOKIE)
-        if not token:
-            token = auth.csrf_token()
-            self._set_csrf = token
+        """Token de doble envío: siempre genera uno nuevo para evitar cookies zombie."""
+        token = auth.csrf_token()
+        self._set_csrf = token
         return token
 
     def _flash(self, query):
