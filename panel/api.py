@@ -164,12 +164,18 @@ def _cookie(handler, valor):
 
 
 def _csrf_ok(handler):
-    """Doble envío: cookie panel_csrf == cabecera X-CSRF-Token (constante)."""
-    cookie = auth.read_cookie(handler.headers.get("Cookie"), config.CSRF_COOKIE)
+    """Doble envío: alguna cookie panel_csrf == cabecera X-CSRF-Token (constante)."""
     enviado = (handler.headers.get("X-CSRF-Token") or "").strip()
-    if not cookie or not enviado:
+    if not enviado:
         return False
-    return hmac.compare_digest(cookie, enviado)
+    header = handler.headers.get("Cookie") or ""
+    for part in header.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == config.CSRF_COOKIE:
+            cookie = urllib.parse.unquote(v)
+            if cookie and hmac.compare_digest(cookie, enviado):
+                return True
+    return False
 
 
 # ── sesión ───────────────────────────────────────────────────────────────────

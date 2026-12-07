@@ -78,12 +78,18 @@ def csrf_token():
 
 
 def check_csrf(handler, form):
-    """Valida el CSRF de un POST (cookie == campo oculto, en tiempo constante)."""
-    cookie = read_cookie(handler.headers.get("Cookie"), config.CSRF_COOKIE)
+    """Valida el CSRF de un POST (alguna cookie == campo oculto, en tiempo constante)."""
     field = form.get("csrf", [""])[0]
-    if not cookie or not field:
+    if not field:
         return False
-    return hmac.compare_digest(cookie, field)
+    header = handler.headers.get("Cookie") or ""
+    for part in header.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == config.CSRF_COOKIE:
+            cookie = urllib.parse.unquote(v)
+            if cookie and hmac.compare_digest(cookie, field):
+                return True
+    return False
 
 
 # ─── Sesión del usuario ──────────────────────────────────────────────────────
