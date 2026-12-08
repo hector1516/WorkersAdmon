@@ -239,6 +239,32 @@ textarea:focus-visible {
 .btn.modulo-back { margin: 0; }
 
 /* ─── Navegación: barra lateral ───────────────────────────────────────────── */
+.rail__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 8px;
+  border-bottom: 1px solid var(--separator);
+  margin-bottom: 8px;
+}
+.rail__top .rail__brand { padding: 8px 6px 8px; }
+.rail__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: var(--fill);
+  border-radius: 8px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  flex: 0 0 auto;
+}
+.rail__toggle:hover { background: var(--fill-strong); color: var(--text); }
+.rail__toggle:active { opacity: .7; }
 .rail__nav { display: flex; flex-direction: column; gap: 2px; }
 .rail__brand, .logo-link {
   display: flex;
@@ -301,6 +327,34 @@ textarea:focus-visible {
   .nav-item__text, .rail__brand-name { display: inline; }
   .rail__brand, .logo-link { justify-content: flex-start; padding: 8px 12px 16px; }
   .content { padding: 24px 32px 40px; }
+
+  /* ─── Rail colapsado (Apple: solo iconos, tooltips) ─── */
+  .app.rail-colapsado .rail {
+    width: var(--rail-w-compact);
+    flex-basis: var(--rail-w-compact);
+    padding: 16px 8px;
+  }
+  .app.rail-colapsado .rail__top {
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 0 8px;
+    border-bottom: 1px solid var(--separator);
+  }
+  .app.rail-colapsado .rail__brand {
+    justify-content: center;
+    padding: 4px 0 8px;
+  }
+  .app.rail-colapsado .rail__brand-name { display: none; }
+  .app.rail-colapsado .rail__toggle {
+    width: 32px;
+    height: 32px;
+  }
+  .app.rail-colapsado .nav-item {
+    justify-content: center;
+    padding: 10px 0;
+  }
+  .app.rail-colapsado .nav-item__text { display: none; }
+  .app.rail-colapsado .rail__nav { gap: 2px; }
 }
 
 /* ─── Navegación: barra inferior (teléfono) ───────────────────────────────── */

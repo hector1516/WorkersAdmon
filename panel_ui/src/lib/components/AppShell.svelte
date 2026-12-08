@@ -26,6 +26,19 @@
 	let { titulo = 'Panel', sub = '', usuario = '', activo = '', onlogout = () => {}, children } = $props();
 
 	let mas = $state(false);
+	let colapsado = $state(false);
+
+	// Restaurar estado colapsado desde localStorage
+	if (typeof localStorage !== 'undefined') {
+		colapsado = localStorage.getItem('rail-colapsado') === '1';
+	}
+
+	function toggleColapsado() {
+		colapsado = !colapsado;
+		if (typeof localStorage !== 'undefined') {
+			localStorage.setItem('rail-colapsado', colapsado ? '1' : '0');
+		}
+	}
 
 	function salir() {
 		mas = false;
@@ -33,12 +46,23 @@
 	}
 </script>
 
-<div class="app">
+<div class="app" class:rail-colapsado={colapsado}>
 	<aside class="rail" aria-label="Navegación principal">
-		<a class="rail__brand" href="/" aria-label="Workers ECCSA, ir a Estado">
-			<Icon name="dashboard" size={22} />
-			<span class="rail__brand-name">Workers ECCSA</span>
-		</a>
+		<div class="rail__top">
+			<a class="rail__brand" href="/" aria-label="Workers ECCSA, ir a Estado">
+				<Icon name="dashboard" size={22} />
+				<span class="rail__brand-name">Workers ECCSA</span>
+			</a>
+			<button
+				class="rail__toggle"
+				type="button"
+				aria-label={colapsado ? 'Expandir menú' : 'Colapsar menú'}
+				aria-expanded={!colapsado}
+				onclick={toggleColapsado}
+			>
+				<Icon name={colapsado ? 'chevronright' : 'chevronleft'} size={16} />
+			</button>
+		</div>
 		<nav class="rail__nav" aria-label="Secciones">
 			{#each DESTINOS as d (d.id)}
 				<a
@@ -47,6 +71,7 @@
 					href={d.href}
 					aria-current={activo === d.id ? 'page' : undefined}
 					aria-label={d.label}
+					title={colapsado ? d.label : undefined}
 				>
 					<Icon name={d.icono} size={20} />
 					<span class="nav-item__text">{d.label}</span>
