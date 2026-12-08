@@ -1124,3 +1124,83 @@ def get_workers_log(limite=120, nivel=None, worker=None):
     except Exception:
         # Sin base no se cae la página: se muestra el log de archivo y ya.
         return []
+
+# ── Reportes IT ──────────────────────────────────────────────────────────────
+
+def crear_reporte(usuario, app, pagina, descripcion, screenshot, contexto):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO HUB_ReportesIT (Usuario, App, Pagina, Descripcion, Screenshot, Contexto)
+        OUTPUT INSERTED.Id
+        VALUES (%s, %s, %s, %s, %s, %s)
+    """, (usuario, app, pagina, descripcion, screenshot, contexto))
+    rid = cur.fetchone()[0]
+    conn.commit()
+    return {"id": rid}
+
+def obtener_reporte(rid):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT Id, Usuario, App, Pagina, Descripcion, Screenshot, Contexto,
+               Estado, NivelAutonomia, SugerenciaIA, FixAplicado, CommitHash,
+               ArchivosAfectados, AsignadoA, FechaReporte, FechaClasificacion,
+               FechaResolucion, TiempoResolucionMin, TiempoIA_Min, NotasResolucion,
+               AprobadoPor, FechaAprobacion
+        FROM HUB_ReportesIT WHERE Id = %s
+    """, (rid,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    cols = [d[0] for d in cur.description]
+    return dict(zip(cols, row))
+
+def listar_reportes(estado=None, app=None, limit=50):
+    conn = get_connection()
+    cur = conn.cursor()
+    query = "SELECT Id, Usuario, App, Pagina, Descripcion, Estado, NivelAutonomia, FechaReporte, TiempoResolucionMin FROM HUB_ReportesIT WHERE 1=1"
+    params = []
+    if estado:
+        query += " AND Estado = %s"
+        params.append(estado)
+    if app:
+        query += " AND App = %s"
+        params.append(app)
+    query += " ORDER BY FechaReporte DESC OFFSET 0 ROWS FETCH NEXT %s ROWS ONLY"
+    params.append(limit)
+    cur.execute(query, tuple(params))
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+def actualizar_reporte(rid, campos):
+    conn = get_connection()
+    cur = conn.cursor()
+    sets = []
+    vals = []
+    for k, v in campos.items():
+        sets.append(k + " = %s")
+        vals.append(v)
+    if not sets:
+        return
+    vals.append(rid)
+    cur.execute("UPDATE HUB_ReportesIT SET " + ", ".join(sets) + " WHERE Id = %s", tuple(vals))
+    conn.commit()
+
+def kpis_reportes():
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT COUNT(*) as total,
+               SUM(CASE WHEN Estado = 'abierto' THEN 1 ELSE 0 END) as abiertos,
+               SUM(CASE WHEN Estado = 'resuelto' THEN 1 ELSE 0 END) as resueltos,
+               AVG(CASE WHEN Estado = 'resuelto' THEN TiempoResolucionMin END) as promedio_min
+        FROM HUB_ReportesIT
+    """)
+    row = cur.fetchone()
+    return {
+        "total": row[0] or 0,
+        "abiertos": row[1] or 0,
+        "resueltos": row[2] or 0,
+        "promedio_min": round(row[3] or 0)
+    }
