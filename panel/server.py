@@ -256,6 +256,13 @@ class Handler(BaseHTTPRequestHandler):
 
         return self._send(404, "No encontrado", "text/plain")
 
+    def do_OPTIONS(self):
+        """Preflight CORS para /api/panel/..."""
+        if api.atender(self):
+            return
+        # Si no es API, responder 405
+        self._send(405, "Método no permitido", "text/plain")
+
     def _quitar_clasico(self):
         """Deja `self.path` como la ruta vieja (sin el prefijo /clasico)."""
         parts = urllib.parse.urlsplit(self.path)
