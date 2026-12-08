@@ -104,6 +104,13 @@ def atender(handler):
 
 def _atender_api(handler, metodo, path):
     """Despacha /api/panel/...: CSRF, ruta, sesión (cada función) y respuesta."""
+    # OPTIONS preflight
+    if metodo == "OPTIONS":
+        origin = handler.headers.get("Origin")
+        cors = _cors_headers(origin)
+        handler._send(204, "", "text/plain", tuple(cors))
+        return True
+
     cuerpo = handler._read_json() if metodo == "POST" else {}
 
     if metodo == "POST" and not _csrf_ok(handler):
@@ -144,12 +151,34 @@ def _atender_api(handler, metodo, path):
     return True
 
 
-# ── respuestas y CSRF ────────────────────────────────────────────────────────
+# Orígenes permitidos para CORS (Admon, Field)
+_CORS_ORIGINS = (
+    "https://admon.ecc-sa.com.mx",
+    "https://field.ecc-sa.com.mx",
+    "http://10.188.141.17:8103",   # Admon local
+    "http://10.188.141.17:8100",   # Field local
+)
+
+def _cors_headers(origin):
+    """Devuelve cabeceras CORS si el origen está permitido."""
+    if origin in _CORS_ORIGINS:
+        return [
+            ("Access-Control-Allow-Origin", origin),
+            ("Access-Control-Allow-Credentials", "true"),
+            ("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Authorization"),
+        ]
+    return []
+
 def _responder(handler, codigo, objeto):
     """Responde JSON y suelta las cookies que la ruta haya dejado pendientes."""
     extra = tuple(getattr(handler, "_api_cookies", ()) or ())
     if hasattr(handler, "_api_cookies"):
         del handler._api_cookies
+    # CORS headers
+    origin = handler.headers.get("Origin")
+    cors = _cors_headers(origin)
+    extra = extra + tuple(cors)
     if objeto is None:
         handler._send(codigo, "", "application/json", extra)
     else:
