@@ -157,10 +157,11 @@ def crear_gif(area, duracion=10, fps=5, ancho=480, timeout=30):
         gif_path = tmp_gif.name
 
     try:
-        # 1. Grabar MP4 desde RTSP (duración limitada)
+        # 1. Grabar MP4 desde RTSP (duración limitada) - sin audio (-an)
         cmd_grabar = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
             "-rtsp_transport", "tcp",
+            "-an",
             "-i", rtsp_url,
             "-t", str(duracion),
             "-c", "copy",
