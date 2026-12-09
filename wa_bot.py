@@ -1879,8 +1879,8 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     if camara:
         ok, resultado, mimetype = wa_camaras.ejecutar_comando_camara(camara)
         if ok:
-            # La respuesta es un data URI (base64). El webhook la detecta y la envía como imagen/GIF.
-            return resultado
+            # Devolver tupla para que el webhook la detecte como imagen/GIF
+            return (True, resultado, mimetype)
         else:
             # Error: devolver mensaje de texto con el error
             return resultado
