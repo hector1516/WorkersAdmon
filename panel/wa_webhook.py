@@ -563,6 +563,10 @@ def _respuesta(datos):
     import wa_bot
     texto = wa_bot.responder(datos["chat_id"], datos["telefono"],
                              datos["texto"])
+    # Si el bot devuelve una imagen/GIF (tupla de 3 elementos con True al inicio),
+    # la pasamos directo sin envolver en otra tupla
+    if isinstance(texto, tuple) and len(texto) == 3 and texto[0] is True:
+        return texto
     # La solicitud de vale corre dentro de las reglas, pero es una acción: su
     # pregunta se puede repetir y no debe caer en el anti-spam de "misma
     # respuesta hoy". Sin esto, el primer «solicitar vale» del día salía, pero
