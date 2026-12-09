@@ -594,15 +594,23 @@ def _contestarbot(datos):
             print(f"[wa_webhook] no se contesta {datos['chat_id']}: "
                   f"limite por hora alcanzado ({motivo}); queda para una persona")
             return
-        from openwa_client import enviar_texto
+        from openwa_client import enviar_texto, enviar_imagen
 
         respuesta, origen = _respuesta(datos)
         if not respuesta:
             return
-        # Antes de mandar: si ya salió hoy el mismo texto a este chat, no se
-        # repite. Evita que el bot conteste lo mismo en cada mensaje. Las
-        # acciones quedan fuera: su pregunta («¿cuál es el folio?») se repite
-        # a propósito mientras el flujo avanza.
+
+        # Respuesta de cámara/GIF: tupla (True, bytes, mimetype)
+        if isinstance(respuesta, tuple) and len(respuesta) == 3 and respuesta[0] is True:
+            _, img_bytes, mimetype = respuesta
+            nombre = "camara.jpg" if mimetype == "image/jpeg" else "camara.gif"
+            caption = f"Cámara {datos.get('texto', '').split()[1] if datos.get('texto') else ''}".strip()
+            ok, detalle = enviar_imagen(datos["chat_id"], img_bytes, nombre, caption, mimetype)
+            if not ok:
+                print(f"[wa_webhook] no se pudo enviar imagen/GIF: {detalle}")
+            return
+
+        # Respuesta de texto normal
         if origen == "bot":
             try:
                 import wa_envios

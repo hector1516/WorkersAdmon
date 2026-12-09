@@ -65,6 +65,7 @@ from datetime import date, datetime
 from urllib.parse import quote
 
 from tz_mx import now_mx
+import wa_camaras
 import wa_consultas
 import wa_menu
 import wa_pendientes
@@ -1872,6 +1873,17 @@ def responder(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
     privada = _respuesta_privada(chat_id, telefono, texto, kb, conn)
     if privada is not None:
         return privada
+
+    # Comandos de cámara / GIF (antes de todo lo demás para respuesta inmediata)
+    camara = wa_camaras.procesar_comando_camara(texto)
+    if camara:
+        ok, resultado, mimetype = wa_camaras.ejecutar_comando_camara(camara)
+        if ok:
+            # La respuesta es un data URI (base64). El webhook la detecta y la envía como imagen/GIF.
+            return resultado
+        else:
+            # Error: devolver mensaje de texto con el error
+            return resultado
 
     respuesta = _responder_reglas(chat_id, telefono, texto, kb=kb, ahora=ahora,
                                   conn=conn)
