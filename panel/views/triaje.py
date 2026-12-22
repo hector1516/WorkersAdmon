@@ -58,7 +58,10 @@ def _filtros():
        >
     <a class="is-active" href="#por-revisar"
        aria-current="page">{icono("mail", 18)} Por revisar</a>
+    <a href="#sugerencias-ia">{icono("alert", 18)} IA</a>
     <a href="#bloqueos">{icono("alert", 18)} Bloqueos</a>
+    <a href="#permitidos">{icono("check", 18)} Permitidos</a>
+    <a href="#config-ia">{icono("alert", 18)} Config IA</a>
   </nav>"""
 
 
@@ -119,6 +122,13 @@ def _tarjeta(c, csrf):
 def render(user, flash_ok="", flash_err="", csrf="", lugar="desconocido", ip=""):
     r = _t.resumen()
     pend = _t.pendientes(100)
+    try:
+        from mailbox_worker import ia_filtros as _ia
+        met = _ia.metricas_panel() or {}
+    except Exception:
+        met = {}
+    uso = met.get("uso") or {}
+    dec = met.get("decisiones") or {}
 
     cuerpo = EXPLICACION
     cuerpo += f"""
@@ -130,6 +140,10 @@ def render(user, flash_ok="", flash_err="", csrf="", lugar="desconocido", ip="")
     {_kpi("Remitentes bloqueados", r.get('bloqueos', 0))}
     {_kpi("Auto-rechazadas (30 d)", r.get('auto_rechazados_mes', 0))}
     {_kpi("Sospechosos (30 d)", r.get('sospechosos_mes', 0))}
+    {_kpi("IA llamadas hoy", uso.get('llamadas_hoy', 0))}
+    {_kpi("Sugerencias IA", dec.get('pendientes', 0))}
+    {_kpi("Reglas IA", met.get('reglas_ia', 0))}
+    {_kpi("Permitidos", met.get('permitidos', 0))}
   </div>"""
     cuerpo += _filtros()
 
@@ -149,7 +163,10 @@ def render(user, flash_ok="", flash_err="", csrf="", lugar="desconocido", ip="")
     </div>
   </div>"""
 
+    cuerpo += _sugerencias_ia(csrf)
     cuerpo += _bloqueos(csrf)
+    cuerpo += _permitidos(csrf)
+    cuerpo += _config_ia(csrf)
 
     return page("triaje", cuerpo, user=user, flash_ok=flash_ok,
                 flash_err=flash_err, lugar=lugar, ip=ip)
@@ -223,3 +240,134 @@ def _bloqueos(csrf):
       </div>""")
         cuerpo += ('<div class="list tr-lista tr-lista--corta">' + "".join(filas) + '</div>')
     return cuerpo + "</div>"
+
+
+def _sugerencias_ia(csrf):
+    """Sugerencias de la IA pendientes de aprobar/rechazar (modelo aprende)."""
+    try:
+        from mailbox_worker import ia_filtros as _ia
+        sug = _ia.listar_sugerencias("PENDIENTE", 50)
+    except Exception:
+        sug = []
+    filas = ""
+    for s in sug:
+        regla = ""
+        if s.get("ReglaCampo"):
+            regla = (f"{s.get('ReglaCampo')} {s.get('ReglaOperador') or 'CONTIENE'} "
+                     f"{s.get('ReglaValor') or ''}")
+        conf = s.get("Confianza")
+        conf_txt = f"{float(conf):.2f}" if conf is not None else "—"
+        motivo = esc(s.get("Motivo") or "")
+        regla_html = (f'<div class="hint">Regla sugerida: <b>{esc(regla)}</b></div>'
+                      if regla else "")
+        filas += f"""
+      <div class="list__row tr-wrap">
+        <div class="list__main">
+          <b>{esc(s.get('RemitenteEmail') or '')}</b>
+          <div class="tr-nota">{esc(s.get('Asunto') or '(sin asunto)')}</div>
+          <div class="hint">Llegó a <b>{esc(s.get('CuentaEmail') or '')}</b> ·
+            categoría <b>{esc(s.get('Categoria') or '')}</b> · IA sugiere
+            <b>{esc(s.get('AccionSugerida') or '')}</b> · conf. {esc(conf_txt)}</div>
+          {regla_html}
+          <div class="hint">{motivo}</div>
+        </div>
+        <form method="post" action="/triaje" class="tr-acciones">
+          <input type="hidden" name="csrf" value="{esc(csrf)}">
+          <input type="hidden" name="id" value="{esc(str(s.get('Id')))}">
+          <button class="btn btn--sm btn-success" name="accion"
+                  value="ia_aprobar">Aprobar</button>
+          <button class="btn btn--sm btn--quiet" name="accion"
+                  value="ia_rechazar">No es spam</button>
+        </form>
+      </div>"""
+    if not filas:
+        filas = '<div class="empty"><p>Sin sugerencias de IA pendientes.</p></div>'
+    return f"""
+  <div class="card tr-sec" id="sugerencias-ia">
+    <h2 class="tr-h">{icono("alert")} Sugerencias IA
+      <span class="badge badge--warn">{len(sug)}</span></h2>
+    <p class="hint">La IA solo clasifica la zona gris (lo que no cae en reglas,
+      cabeceras bulk ni reputación). Al aprobar se crea la regla y los próximos
+      correos de ese dominio ya se filtran sin volver a gastar IA.</p>
+    <div class="list tr-lista">{filas}</div>
+  </div>"""
+
+
+def _permitidos(csrf):
+    """Allowlist: dominios/remitentes que nunca van a Spam ni a IA."""
+    try:
+        from mailbox_worker import ia_filtros as _ia
+        filas_p = _ia.listar_permitidos()
+    except Exception:
+        filas_p = []
+    filas = ""
+    for p in filas_p:
+        filas += f"""
+      <div class="list__row tr-wrap">
+        <div class="list__main">
+          <b>{esc(p.get('Valor') or '')}</b>
+          <div class="hint">{esc(p.get('Tipo') or '')} · cuenta
+            {esc(str(p.get('IdCuenta') or 'global'))} · {esc(p.get('Motivo') or '—')}</div>
+        </div>
+        <form method="post" action="/triaje">
+          <input type="hidden" name="csrf" value="{esc(csrf)}">
+          <input type="hidden" name="id" value="{esc(str(p.get('Id')))}">
+          <button class="btn btn--sm btn--quiet" name="accion"
+                  value="quitar_permitido">Quitar</button>
+        </form>
+      </div>"""
+    if not filas:
+        filas = '<div class="empty"><p>Sin dominios permitidos.</p></div>'
+    return f"""
+  <div class="card tr-sec" id="permitidos">
+    <h2 class="tr-h">{icono("check")} Permitidos (allowlist)</h2>
+    <p class="hint">Nunca van a Spam ni a la IA. Se agregan con «No es spam» desde
+      Mailbox o al rechazar una sugerencia.</p>
+    <div class="list tr-lista tr-lista--corta">{filas}</div>
+  </div>"""
+
+
+def _config_ia(csrf):
+    """Controles de los flags de filtros IA / bulk / aprendizaje local."""
+    try:
+        from mailbox_worker import ia_filtros as _ia
+    except Exception:
+        return ""
+    activa = _ia._cfg_bool("mailbox_ia_activa", False)
+    auto = _ia._cfg_bool("mailbox_ia_auto_aplicar", False)
+    bulk = _ia._cfg_bool("mailbox_bulk_auto_spam", False)
+    local = _ia._cfg_bool("mailbox_local_activo", False)
+    umbral_auto = _ia._cfg("mailbox_ia_umbral_auto", "0.85")
+    umbral_regla = _ia._cfg("mailbox_ia_umbral_regla", "2")
+    max_llam = _ia._cfg("mailbox_ia_max_llamadas_dia", "40")
+    cuentas = _ia._cfg("mailbox_ia_cuentas", "2")
+
+    def _chk(nombre, label, on):
+        marcado = "checked" if on else ""
+        return (f'<label class="rl-check">'
+                f'<input type="hidden" name="{nombre}" value="0">'
+                f'<input type="checkbox" name="{nombre}" value="1" {marcado}>'
+                f'<span>{label}</span></label>')
+
+    def _num(nombre, label, val):
+        return (f'<label class="hint">{label} '
+                f'<input class="input" type="text" name="{nombre}" '
+                f'value="{esc(str(val))}"></label>')
+
+    return f"""
+  <div class="card tr-sec" id="config-ia">
+    <h2 class="tr-h">{icono("alert")} Filtros IA y aprendizaje</h2>
+    <form method="post" action="/triaje" class="tr-acciones tr-acciones--sep">
+      <input type="hidden" name="csrf" value="{esc(csrf)}">
+      {_chk("mailbox_bulk_auto_spam", "Mover bulk por cabeceras a Spam (sin IA)", bulk)}
+      {_chk("mailbox_ia_activa", "Activar IA en zona gris", activa)}
+      {_chk("mailbox_ia_auto_aplicar", "Aplicar automáticamente (confianza alta)", auto)}
+      {_chk("mailbox_local_activo", "Clasificador local (sin costo API)", local)}
+      {_num("mailbox_ia_cuentas", "Cuentas IA (ids CSV)", cuentas)}
+      {_num("mailbox_ia_umbral_auto", "Umbral auto (0-1)", umbral_auto)}
+      {_num("mailbox_ia_umbral_regla", "Veredictos spam para crear regla", umbral_regla)}
+      {_num("mailbox_ia_max_llamadas_dia", "Máx. llamadas IA/día", max_llam)}
+      <button class="btn btn--sm btn-primary" name="accion"
+              value="ia_config">Guardar configuración</button>
+    </form>
+  </div>"""

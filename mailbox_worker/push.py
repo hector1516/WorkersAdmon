@@ -314,10 +314,18 @@ def usuarios_con_cuenta(id_cuenta: int) -> list:
 
 
 def no_leidos_de(cuenta_id: int) -> int:
-    """Cuántos no leídos tiene la cuenta, para el contador del push."""
+    """Cuántos no leídos tiene la cuenta, para el contador del push.
+
+    Excluye Spam/Junk/Trash/Papelera: los correos que el filtro movió a Spam no
+    deben inflar el contador ni la pantalla de bloqueo.
+    """
     fila = una(
         "SELECT COUNT(*) AS n FROM HUB_MailboxMensajes "
-        "WHERE IdCuenta = %s AND Visto = 0 AND Eliminado = 0", (cuenta_id,))
+        "WHERE IdCuenta = %s AND Visto = 0 AND Eliminado = 0 "
+        "AND LOWER(ISNULL(Carpeta,'')) NOT IN "
+        "('spam','junk','junk e-mail','junk email','correo no deseado',"
+        "'no deseado','desechados','trash','papelera','eliminados')",
+        (cuenta_id,))
     return int((fila or {}).get("n") or 0)
 
 

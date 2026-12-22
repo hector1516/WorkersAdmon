@@ -354,7 +354,42 @@ def _triaje_get(handler, params, cuerpo):
     pendientes = [_pendiente_json(c) for c in triaje_mod.pendientes(100)]
     resumen = {clave: _numero_json(valor)
                for clave, valor in (triaje_mod.resumen() or {}).items()}
-    return 200, {"pendientes": pendientes, "resumen": resumen}
+    ia = {}
+    try:
+        from mailbox_worker import ia_filtros as _ia
+        met = _ia.metricas_panel()
+        sugerencias = []
+        for s in _ia.listar_sugerencias("PENDIENTE", 50):
+            sugerencias.append({
+                "id": int(s.get("Id") or 0),
+                "id_mensaje": s.get("IdMensaje"),
+                "id_cuenta": s.get("IdCuenta"),
+                "cuenta": s.get("CuentaEmail") or "",
+                "remitente": s.get("RemitenteEmail") or "",
+                "dominio": s.get("Dominio") or "",
+                "categoria": (s.get("Categoria") or "").lower(),
+                "confianza": _numero_json(s.get("Confianza")),
+                "accion": s.get("AccionSugerida") or "",
+                "etiqueta": s.get("Etiqueta") or "",
+                "regla_campo": s.get("ReglaCampo") or "",
+                "regla_operador": s.get("ReglaOperador") or "",
+                "regla_valor": s.get("ReglaValor") or "",
+                "motivo": s.get("Motivo") or "",
+                "asunto": s.get("Asunto") or "(sin asunto)",
+                "fecha": _fecha_iso(s.get("Creado")) or "",
+            })
+        permitidos = [{
+            "id": int(p.get("Id") or 0),
+            "id_cuenta": p.get("IdCuenta"),
+            "tipo": p.get("Tipo") or "",
+            "valor": p.get("Valor") or "",
+            "motivo": p.get("Motivo") or "",
+            "fecha": _fecha_iso(p.get("Creado")) or "",
+        } for p in _ia.listar_permitidos()]
+        ia = {"metricas": met, "sugerencias": sugerencias, "permitidos": permitidos}
+    except Exception as exc:
+        log.warning("triaje ia: %s", exc)
+    return 200, {"pendientes": pendientes, "resumen": resumen, "ia": ia}
 
 
 def _triaje_post(handler, params, cuerpo):
@@ -370,12 +405,25 @@ def _triaje_post(handler, params, cuerpo):
     triaje_mod = _triaje_mod()
 
     requiere_id = ("aprobar", "rechazar", "bloquear_remitente",
-                   "bloquear_dominio", "desbloquear")
+                   "bloquear_dominio", "desbloquear", "ia_aprobar",
+                   "ia_rechazar", "quitar_permitido")
     if accion in requiere_id and idc <= 0:
         return 400, {"error": "Falta el identificador del correo."}
 
     try:
-        if accion == "aprobar":
+        if accion in ("ia_aprobar", "ia_rechazar"):
+            from mailbox_worker import ia_filtros as _ia
+            if accion == "ia_aprobar":
+                r = _ia.aprobar_sugerencia(idc, quien, user.get("id") or 1)
+                mensaje = f"Sugerencia aprobada ({r.get('accion')})."
+            else:
+                _ia.rechazar_sugerencia(idc, quien)
+                mensaje = "Sugerencia rechazada; dominio agregado a permitidos."
+        elif accion == "quitar_permitido":
+            from mailbox_worker import ia_filtros as _ia
+            _ia.quitar_permitido(idc)
+            mensaje = "Permitido quitado."
+        elif accion == "aprobar":
             triaje_mod.aprobar(idc, user.get("id") or 1, quien)
             mensaje = ("Respuesta encolada. El worker la envía en su próximo "
                        "ciclo.")

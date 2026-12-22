@@ -151,6 +151,43 @@ def _dejar_error(cuenta_id: int, exc):
 # Ciclo de una cuenta
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _nuevos_notificables(nuevos_ids) -> int:
+    """
+    Cuenta los mensajes nuevos del ciclo que quedaron fuera de Spam/Trash.
+
+    El push no debe despertar al usuario porque entraron 5 boletines que ya se
+    movieron a Spam. Si todo lo nuevo termina en Spam, no se manda nada.
+    """
+    ids = []
+    for i in nuevos_ids or ():
+        try:
+            ids.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return 0
+    try:
+        from .ia_filtros import CARPETAS_SPAM_SQL
+    except Exception:
+        CARPETAS_SPAM_SQL = ("'spam','junk','junk e-mail','correo no deseado',"
+                             "'desechados','trash','papelera'")
+    total = 0
+    for i in range(0, len(ids), 200):
+        lote = tuple(ids[i:i + 200])
+        marcas = ",".join(["%s"] * len(lote))
+        try:
+            f = una(
+                f"SELECT COUNT(*) AS n FROM HUB_MailboxMensajes "
+                f"WHERE Id IN ({marcas}) AND Eliminado = 0 "
+                f"AND LOWER(ISNULL(Carpeta,'')) NOT IN ({CARPETAS_SPAM_SQL})",
+                lote,
+            )
+            total += int((f or {}).get("n") or 0)
+        except Exception:
+            total += len(lote)
+    return total
+
+
 def sincronizar_cuenta(cuenta: dict) -> dict:
     """
     Un ciclo completo de UNA cuenta. Devuelve un resumen para el heartbeat.
@@ -222,10 +259,13 @@ def sincronizar_cuenta(cuenta: dict) -> dict:
                 break
 
         if not settings.dry_run:
+            tocados_reglas = set()
             from .filtros import aplicar_reglas_de_cuenta
             try:
-                resumen["reglas"] = aplicar_reglas_de_cuenta(cliente, cuenta,
-                                                             nuevos_ids or None)
+                res_reglas = aplicar_reglas_de_cuenta(cliente, cuenta,
+                                                      nuevos_ids or None)
+                resumen["reglas"] = res_reglas
+                tocados_reglas = set(res_reglas.get("tocados") or [])
             except Exception as exc:
                 print(f"[sync] reglas de {cuenta['Email']}: {exc}", flush=True)
 
@@ -237,6 +277,17 @@ def sincronizar_cuenta(cuenta: dict) -> dict:
                 resumen["triaje"] = procesar_nuevos(nuevos_ids)
             except Exception as exc:
                 print(f"[sync] triaje de {cuenta['Email']}: {exc}", flush=True)
+
+            # Filtros que aprenden: bulk determinista, reputación, IA en zona
+            # gris (con presupuesto) y destilación a reglas. Se llama también
+            # sin mensajes nuevos para destilar el feedback humano del ciclo
+            # anterior. Nunca lanza hacia arriba.
+            from .ia_filtros import procesar as procesar_ia_filtros
+            try:
+                resumen["ia_filtros"] = procesar_ia_filtros(
+                    cuenta, cliente, nuevos_ids, excluir=tocados_reglas)
+            except Exception as exc:
+                print(f"[sync] filtros IA de {cuenta['Email']}: {exc}", flush=True)
 
             from .smtp import enviar_cola
             try:
@@ -253,11 +304,12 @@ def sincronizar_cuenta(cuenta: dict) -> dict:
             # satura la pantalla de bloqueo: con 20 correos nuevos en un ciclo, 20
             # pushes hacen que el usuario apague las notificaciones de la app en
             # dos días. Un "y 19 más" dice lo mismo y se lee una vez.
-            if resumen["nuevos"] > 0:
+            nuevos_push = _nuevos_notificables(nuevos_ids)
+            if nuevos_push > 0:
                 try:
                     from .push import avisar_nuevos_de_cuenta
                     resumen["push"] = avisar_nuevos_de_cuenta(
-                        cuenta, _remitente_de_cuenta(cuenta), "", resumen["nuevos"])
+                        cuenta, _remitente_de_cuenta(cuenta), "", nuevos_push)
                 except Exception as exc:
                     print(f"[sync] push de {cuenta['Email']}: {exc}", flush=True)
 

@@ -342,22 +342,26 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
     Devuelve {evaluados, aplicadas, notificadas, auto_respuestas}.
     """
     resumen = {"evaluados": 0, "aplicadas": 0, "notificadas": 0,
-               "auto_respuestas": 0}
+               "auto_respuestas": 0, "tocados": []}
+    tocados = set()
     cid = cuenta["Id"]
 
     # Las reglas son POR USUARIO, no por cuenta: si tres personas comparten una
     # casilla, cada una filtra distinto. Y solo las de quienes tienen la cuenta
     # asignada: una regla de otra persona no se ejecuta en un buzón ajeno.
+    # Excepción: una regla con `IdCuenta` (las crea el sistema / IA) aplica SOLO
+    # a esa cuenta, aunque su dueño no esté vinculado a ella.
     reglas = filas(
         "SELECT r.Id, r.IdUsuario, r.Prioridad, r.Campo, r.Operador, r.Valor, "
         "       r.Accion, r.Etiqueta, r.LimiteEjecuciones, r.Expira, "
         "       r.AdjuntosPdf, r.ResumenIa "
         "FROM HUB_MailboxReglas r "
-        "INNER JOIN HUB_MailboxCuentasLinks l ON l.IdUsuario = r.IdUsuario "
-        "WHERE l.IdCuenta = %s AND r.Activa = 1 "
+        "LEFT JOIN HUB_MailboxCuentasLinks l ON l.IdUsuario = r.IdUsuario AND l.IdCuenta = %s "
+        "WHERE r.Activa = 1 "
         "  AND (r.Expira IS NULL OR r.Expira > GETDATE()) "
+        "  AND ((r.IdCuenta IS NULL AND l.IdCuenta = %s) OR r.IdCuenta = %s) "
         "ORDER BY r.IdUsuario, r.Prioridad, r.Id",
-        (cid,),
+        (cid, cid, cid),
     )
 
     # La lista de bloqueo es GLOBAL: aplica a todas las cuentas, aunque el
@@ -365,7 +369,16 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
     from .triaje import bloqueos_activos, esta_bloqueado
     bloqueos = bloqueos_activos()
 
+    # Permitidos (allowlist): tienen prioridad sobre bloqueos, reglas y IA.
+    # Si la tabla aún no existe (migración pendiente), la lista sale vacía.
+    try:
+        from .ia_filtros import permitidos_activos, es_permitido
+        permitidos = permitidos_activos(cid)
+    except Exception:
+        permitidos, es_permitido = [], None
+
     if not reglas and not bloqueos:
+        resumen["tocados"] = sorted(tocados)
         return resumen
 
     candidatos = (_mensajes_por_id(ids_nuevos) if ids_nuevos
@@ -406,7 +419,13 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
     for mensaje in candidatos:
         resumen["evaluados"] += 1
 
+        if permitidos and es_permitido is not None and \
+                es_permitido(mensaje.get("RemitenteEmail"), permitidos):
+            # Allowlist: no se mueve, no se bloquea y no va a la IA.
+            continue
+
         if bloqueos and esta_bloqueado(mensaje.get("RemitenteEmail"), bloqueos):
+            tocados.add(mensaje.get("Id"))
             if aplicar_accion(cliente, cuenta, mensaje, REGLA_BLOQUEO,
                               destino_spam, destino_spam):
                 resumen["aplicadas"] += 1
@@ -417,6 +436,7 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
         for regla in reglas:
             if not coincide(mensaje, regla):
                 continue
+            tocados.add(mensaje.get("Id"))
             accion = (regla.get("Accion") or "").upper()
             if accion == "NOTIFICAR_WA":
                 if _encolar_aviso_wa(mensaje, regla):
@@ -437,6 +457,7 @@ def aplicar_reglas_de_cuenta(cliente, cuenta: dict, ids_nuevos=None) -> dict:
         if not mensaje.get("Eliminado"):
             resumen["auto_respuestas"] += _responder_automaticamente(cuenta, mensaje)
 
+    resumen["tocados"] = sorted(x for x in tocados if x is not None)
     return resumen
 
 

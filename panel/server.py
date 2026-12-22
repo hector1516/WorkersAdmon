@@ -585,8 +585,12 @@ class Handler(BaseHTTPRequestHandler):
             return wa_webhook.atender(
                 self, path[len("/api/wa/entrante/"):].strip("/"))
 
+        # Reportes IT: JSON sin CSRF (el front no tiene el token en el formulario).
+        # Requiere sesión activa (se valida abajo).
+        _saltar_csrf = (path == "/api/panel/reportes")
+
         # Todo el resto exige sesión + CSRF
-        if not auth.check_csrf(self, form):
+        if not _saltar_csrf and not auth.check_csrf(self, form):
             return self._html(page("error",
                 '<div class="panel"><div class="empty">' + icono("alert") +
                 ' Token de seguridad '
@@ -1032,6 +1036,39 @@ class Handler(BaseHTTPRequestHandler):
                 triaje_mod.eliminar_bloqueo(idc)
                 return self._redirect("/triaje?ok=" + urllib.parse.quote(
                     "Bloqueo quitado; el remitente vuelve a entrar."))
+            if accion in ("ia_aprobar", "ia_rechazar"):
+                from mailbox_worker import ia_filtros as ia_mod
+                if accion == "ia_aprobar":
+                    r = ia_mod.aprobar_sugerencia(idc, quien, user.get("id") or 1)
+                    msg = f"Sugerencia aprobada ({r.get('accion')})."
+                else:
+                    ia_mod.rechazar_sugerencia(idc, quien)
+                    msg = "Sugerencia rechazada; dominio agregado a permitidos."
+                return self._redirect("/triaje?ok=" + urllib.parse.quote(msg))
+            if accion == "quitar_permitido":
+                from mailbox_worker import ia_filtros as ia_mod
+                ia_mod.quitar_permitido(idc)
+                return self._redirect("/triaje?ok=" + urllib.parse.quote(
+                    "Permitido quitado."))
+            if accion == "ia_config":
+                from mailbox_worker import ia_filtros as ia_mod
+                from mailbox_worker.db import ejecuta as _db_ejecuta
+                claves = [k for k in ia_mod._IA_CONFIG_KEYS if k in form]
+                for k in claves:
+                    valor = (form.get(k, [""])[-1] or "").strip()
+                    if k in ("mailbox_ia_activa", "mailbox_ia_auto_aplicar",
+                             "mailbox_bulk_auto_spam", "mailbox_permitidos_activo",
+                             "mailbox_local_activo"):
+                        valor = "1" if valor in ("1", "on", "true", "si", "sí") else "0"
+                    _db_ejecuta(
+                        "IF EXISTS (SELECT 1 FROM HUB_Config WHERE Clave = %s) "
+                        "UPDATE HUB_Config SET Valor = %s, Actualizado = GETDATE() WHERE Clave = %s "
+                        "ELSE INSERT INTO HUB_Config (Clave, Valor, Actualizado) "
+                        "VALUES (%s, %s, GETDATE())",
+                        (k, valor[:500], k, k, valor[:500]),
+                    )
+                return self._redirect("/triaje?ok=" + urllib.parse.quote(
+                    "Configuración de filtros IA guardada."))
         except Exception as exc:
             return self._redirect("/triaje?err=" + urllib.parse.quote(str(exc)))
         return self._redirect("/triaje?err=Acción desconocida")
