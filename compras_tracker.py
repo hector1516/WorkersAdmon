@@ -73,10 +73,26 @@ def _detectar_plataforma(remitente):
     return None
 
 
+_INVISIBLES = ("\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\ufeff")
+
+
+def _limpiar_texto(texto):
+    t = str(texto or "")
+    for ch in _INVISIBLES:
+        t = t.replace(ch, "")
+    return " ".join(t.split()).strip()
+
+
+def _clave_descripcion(texto):
+    """Clave para comparar descripciones aunque cambien acentos, signos o marcas invisibles."""
+    return "".join(ch for ch in _limpiar_texto(texto).casefold() if ch.isalnum())
+
+
 def _extraer_descripcion(asunto):
     """Extrae la descripción del producto del asunto."""
     if not asunto:
         return "Sin descripción"
+    asunto = _limpiar_texto(asunto)
     # Amazon: "Pedido: ANDAQI 12.1 Inch Capacitive Touch Screen Monitor..."
     # MercadoLibre: "Tu compra de ANDAQI 12.1..."
     # eBay: "Shipped: Item name"
@@ -84,8 +100,7 @@ def _extraer_descripcion(asunto):
                    "Tu compra de", "Shipped:", "Delivered:", "Order confirmed:"]:
         if prefix in asunto:
             desc = asunto.split(prefix, 1)[-1].strip()
-            # Limpiar caracteres especiales
-            desc = desc.strip(" \t\n\r\u200e\u200f")
+            desc = _limpiar_texto(desc)
             if desc:
                 return desc[:255]
     return asunto[:255]
@@ -104,21 +119,30 @@ def _detectar_estado(plataforma, asunto):
 
 def _get_o_crear_compra(conn, plataforma, descripcion, fecha, estado, correo_id):
     """Crea o actualiza una compra. Devuelve (compra_id, estado_anterior, cambio)."""
+    descripcion = _limpiar_texto(descripcion) or "Sin descripción"
+    clave = _clave_descripcion(descripcion)
     cur = conn.cursor(as_dict=True)
-    # Buscar compra existente por plataforma + descripción similar + fecha cercana
+    # Comparar con la clave normalizada: los correos traen marcas invisibles
+    # (LRM/RLM) y signos que SQL Server guarda distinto; antes cada vuelta
+    # insertaba una compra nueva para el mismo pedido.
     cur.execute("""
-        SELECT Id, Estado, FechaPedido, FechaEnviado, FechaEnReparto, FechaEntregado
+        SELECT Id, Estado, Descripcion
         FROM HUB_Compras
-        WHERE Plataforma = %s AND Descripcion = %s AND Activo = 1
-    """, (plataforma, descripcion))
-    row = cur.fetchone()
-    
+        WHERE Plataforma = %s AND Activo = 1
+        ORDER BY Id DESC
+    """, (plataforma,))
+    row = None
+    for candidato in cur.fetchall() or []:
+        if _clave_descripcion(candidato.get("Descripcion")) == clave:
+            row = candidato
+            break
     if row:
         compra_id = row["Id"]
         estado_anterior = row["Estado"]
+        if _limpiar_texto(row.get("Descripcion")) != descripcion:
+            cur.execute("UPDATE HUB_Compras SET Descripcion = %s WHERE Id = %s", (descripcion, compra_id))
         # Solo actualizar si el nuevo estado es "mayor" que el actual
         if ESTADO_ORDEN.get(estado, 0) > ESTADO_ORDEN.get(estado_anterior, 0):
-            # Actualizar la fecha correspondiente
             campo_fecha = {
                 "pedido": "FechaPedido",
                 "enviado": "FechaEnviado",
@@ -138,9 +162,9 @@ def _get_o_crear_compra(conn, plataforma, descripcion, fecha, estado, correo_id)
                 )
                 conn.commit()
                 return compra_id, estado_anterior, True
+        conn.commit()
         return compra_id, estado_anterior, False
     else:
-        # Crear nueva compra
         campo_fecha = {
             "pedido": "FechaPedido",
             "enviado": "FechaEnviado",
@@ -158,8 +182,10 @@ def _get_o_crear_compra(conn, plataforma, descripcion, fecha, estado, correo_id)
                 f"INSERT INTO HUB_Compras (Plataforma, Descripcion, Estado, {campo_fecha}, {campo_correo}) VALUES (%s, %s, %s, %s, %s)",
                 (plataforma, descripcion, estado, fecha, correo_id)
             )
+            cur.execute("SELECT CAST(SCOPE_IDENTITY() AS INT) AS id")
+            nuevo = cur.fetchone()
             conn.commit()
-            return cur.lastrowid if hasattr(cur, 'lastrowid') else None, None, True
+            return (int(nuevo["id"]) if nuevo and nuevo.get("id") is not None else None), None, True
     return None, None, False
 
 
