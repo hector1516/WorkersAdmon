@@ -98,11 +98,17 @@ class CursorFalso:
                           if wa_ok and device_ok and telefono]
 
         elif "FROM HUB_USUARIOTURNO" in q:
-            uid, hoy = p
+            if len(p) == 3:
+                uid, referencia, hoy = p
+            else:
+                uid, hoy = p
+                referencia = None
             vigentes = sorted(
                 ((desde, b.turnos.get(id_turno))
                  for u, id_turno, desde, hasta, activo in b.turnos_usuario
-                 if u == uid and activo and (hasta is None or hasta >= hoy)),
+                 if u == uid and activo
+                 and (referencia is None or desde <= referencia)
+                 and (hasta is None or hasta >= hoy)),
                 key=lambda par: par[0], reverse=True)
             self.una = vigentes[0][1] if vigentes else None
 

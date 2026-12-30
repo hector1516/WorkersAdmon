@@ -137,6 +137,7 @@ SQL_TURNO = (
     "FROM HUB_UsuarioTurno ut "
     "JOIN HUB_Turnos t ON t.Id = ut.IdTurno "
     "WHERE ut.IdUsuario = %s AND ut.Activo = 1 "
+    "  AND ut.FechaDesde <= %s "
     "  AND (ut.FechaHasta IS NULL OR ut.FechaHasta >= %s) "
     "ORDER BY ut.FechaDesde DESC"
 )
@@ -318,11 +319,26 @@ def en_ventana(ahora):
     return VENTANA_INICIO <= minutos <= fin
 
 
-def _horario_default(dia_semana):
-    """Oficina cuando la persona no tiene turno vigente (`0` = lunes)."""
-    if dia_semana <= 4:
+def _horario_default(dia):
+    """Horario de oficina cuando la persona no tiene turno vigente.
+
+    A partir del 1 de enero de 2027: L-V 08:30-18:30 y fines de semana descanso.
+    Antes: L-V 09:00-18:30 y sábado 09:30-13:30.
+    """
+    from datetime import date as _date
+    if isinstance(dia, _date):
+        fecha = dia
+        wd = dia.weekday()
+    else:
+        fecha = None
+        wd = int(dia)
+    if fecha is not None and fecha >= _date(2027, 1, 1):
+        if wd <= 4:
+            return hora_del_dia(8, 30), hora_del_dia(18, 30), None
+        return None
+    if wd <= 4:
         return hora_del_dia(9, 0), hora_del_dia(18, 30), None
-    if dia_semana == 5:
+    if wd == 5:
         return hora_del_dia(9, 30), hora_del_dia(13, 30), None
     return None
 
@@ -361,7 +377,7 @@ def turno_vigente(conn, usuario_id, dia):
     gana el de `FechaDesde` más reciente.
     """
     try:
-        return _una(conn, SQL_TURNO, (usuario_id, dia))
+        return _una(conn, SQL_TURNO, (usuario_id, dia, dia))
     except Exception as exc:
         _log(f"sin turno de {usuario_id} al {dia}: {exc}")
         return None
@@ -379,7 +395,7 @@ def horario_dia(conn, usuario_id, dia):
     fila = turno_vigente(conn, usuario_id, dia)
 
     if not fila:
-        return _horario_default(dia.weekday())
+        return _horario_default(dia)
 
     indice_entrada, indice_salida = {
         5: (2, 3),                  # sábado
@@ -391,7 +407,7 @@ def horario_dia(conn, usuario_id, dia):
     if entrada is None or salida is None:
         if dia.weekday() >= 5:
             return None             # fin de semana sin horas: descanso
-        return _horario_default(dia.weekday())
+        return _horario_default(dia)
     return entrada, salida, _tolerancia_turno(fila[6])
 
 

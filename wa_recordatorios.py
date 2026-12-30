@@ -327,11 +327,14 @@ def _texto(valor, limite=200):
 # ── Ventana de envío ─────────────────────────────────────────────────────────
 
 def en_ventana(ahora):
-    """Lunes a viernes, 09:00-18:30. Fuera de ahí no se manda nada."""
+    """L-V 08:30-18:30 a partir de 2027; antes 09:00-18:30. Fin de semana no se manda nada."""
     if ahora.weekday() > 4:
         return False
+    inicio = HORA_INICIO * 60 + MINUTO_INICIO
+    if ahora.date() >= date(2027, 1, 1):
+        inicio = 8 * 60 + 30
     minutos = ahora.hour * 60 + ahora.minute
-    return HORA_INICIO * 60 + MINUTO_INICIO <= minutos <= HORA_FIN * 60 + MINUTO_FIN
+    return inicio <= minutos <= HORA_FIN * 60 + MINUTO_FIN
 
 
 # ── Configuración ────────────────────────────────────────────────────────────

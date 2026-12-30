@@ -8312,9 +8312,11 @@ def delete_turno(turno_id):
 
 # --- ASIGNACIÓN USUARIO-TURNO ---
 
-def get_usuario_turno_actual(user_id):
-    """Obtiene el turno activo actual de un usuario."""
+def get_usuario_turno_actual(user_id, fecha=None):
+    """Obtiene el turno activo del usuario para una fecha (hoy por omisión)."""
     try:
+        if fecha is None:
+            fecha = datetime.date.today()
         with get_connection() as conn:
             with conn.cursor(as_dict=True) as cur:
                 cur.execute("""
@@ -8324,9 +8326,10 @@ def get_usuario_turno_actual(user_id):
                     FROM HUB_UsuarioTurno ut
                     JOIN HUB_Turnos t ON ut.IdTurno = t.Id
                     WHERE ut.IdUsuario = %s AND ut.Activo = 1
-                      AND (ut.FechaHasta IS NULL OR ut.FechaHasta >= CAST(GETDATE() AS DATE))
+                      AND ut.FechaDesde <= %s
+                      AND (ut.FechaHasta IS NULL OR ut.FechaHasta >= %s)
                     ORDER BY ut.FechaDesde DESC
-                """, (int(user_id),))
+                """, (int(user_id), fecha, fecha))
                 return cur.fetchone()
     except Exception as e:
         print(f"Error fetching usuario turno: {e}")
@@ -8595,7 +8598,7 @@ def calcular_asistencia_dia(user_id, fecha=None):
     if fecha is None:
         fecha = datetime.date.today()
 
-    turno = get_usuario_turno_actual(user_id)
+    turno = get_usuario_turno_actual(user_id, fecha)
     if not turno:
         return {'error': 'Usuario sin turno asignado', 'estado': core.ESTADO_NO_APLICA,
                 'fecha': fecha, 'sin_turno': True}
