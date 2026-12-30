@@ -8016,6 +8016,45 @@ def register_scan_result(mac, ip, hostname):
         return False
 
 
+def register_scan_batch(filas):
+    """
+    Guarda un ciclo completo de escaneo con UN SOLO FechaScan.
+
+    Antes cada equipo se insertaba con su propio GETDATE(): el worker creía que
+    cada fila era un escaneo distinto y, además, ignoraba a todos los demás
+    equipos en cada fila. Así un equipo ausente podía marcar SALIDA a todos los
+    demás y provocar entradas/salidas falsas. El lote completo debe compartir
+    el mismo instante de escaneo.
+
+    Devuelve cuántas filas guardó, o -1 si falló.
+    """
+    if not filas:
+        return 0
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT GETDATE()")
+                fecha = cur.fetchone()[0]
+                n = 0
+                for d in filas:
+                    mac = str(d.get("mac") or "").strip().upper()
+                    if not mac:
+                        continue
+                    ip = d.get("ip")
+                    hostname = d.get("hostname")
+                    cur.execute("""
+                        INSERT INTO HUB_NetworkScanResults
+                            (MACAddress, IP, Hostname, FechaScan, Procesado)
+                        VALUES (%s, %s, %s, %s, 0)
+                    """, (mac, ip, hostname.strip() if hostname else None, fecha))
+                    n += 1
+                conn.commit()
+                return n
+    except Exception as e:
+        print(f"Error registering scan batch: {e}")
+        return -1
+
+
 def get_unprocessed_scans():
     """Obtiene MACs del scan más reciente no procesado."""
     try:

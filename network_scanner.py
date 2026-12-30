@@ -82,56 +82,60 @@ def get_network_config():
 
 def get_proximo_scan_pendiente():
     """
-    El escaneo pendiente MÁS ANTIGUO, con los MACs que se detectaron en él.
+    Devuelve un ciclo de escaneo pendiente completo: (instante, MACs).
 
-    OJO con el orden: antes pedía el más NUEVO (`ORDER BY FechaScan DESC`) y
-    como el bucle repite hasta vaciar la cola, los escaneos se procesaban del
-    más reciente al más viejo. El máquina de estados (¿estaba FUERA? ¿ya volvió
-    a aparecer?) necesita la secuencia real: al revés, un ENTRADA se podía
-    registrar con la hora de un escaneo posterior al del SALIDA que lo mêmes
-    dispositivo había generado en el mismo lote.
+    Un ciclo puede tener varias filas (una por equipo). Las filas del host
+    nuevo comparten el mismo FechaScan; las del formato viejo quedaron con
+    timestamps separados por segundos. Se agrupan las filas dentro de una
+    ventana de 90 s desde la más antigua para no partir un ciclo y tampoco
+    mezclar dos ciclos (el host escanea cada 180 s).
     """
     try:
         with db.get_connection() as conn:
             with conn.cursor(as_dict=True) as cur:
                 cur.execute("""
-                    SELECT TOP 1 FechaScan
+                    SELECT MIN(FechaScan) AS primero
                     FROM HUB_NetworkScanResults
                     WHERE Procesado = 0
-                    ORDER BY FechaScan ASC
                 """)
                 row = cur.fetchone()
-                if not row:
+                if not row or row.get("primero") is None:
                     return None, set()
 
-                fecha_scan = row['FechaScan']
-
+                primero = row["primero"]
                 cur.execute("""
-                    SELECT MACAddress
+                    SELECT MACAddress, FechaScan
                     FROM HUB_NetworkScanResults
-                    WHERE FechaScan = %s AND Procesado = 0
-                """, (fecha_scan,))
-
+                    WHERE Procesado = 0
+                      AND FechaScan <= DATEADD(second, 90, %s)
+                    ORDER BY FechaScan ASC, Id ASC
+                """, (primero,))
+                filas = cur.fetchall() or []
+                if not filas:
+                    return None, set()
                 macs = set()
-                for r in cur.fetchall():
-                    mac = r['MACAddress'].strip().upper()
+                ultimo = primero
+                for r in filas:
+                    mac = str(r["MACAddress"] or "").strip().upper()
                     if es_mac_util(mac):
                         macs.add(mac)
-
-                return fecha_scan, macs
+                    if r.get("FechaScan") and r["FechaScan"] > ultimo:
+                        ultimo = r["FechaScan"]
+                return ultimo, macs
     except Exception as e:
         print(f"[{ts()}] Error obteniendo scans: {e}")
         return None, set()
 
 
 def mark_scan_processed(fecha_scan):
+    """Marca como procesadas todas las filas pendientes hasta `fecha_scan`."""
     try:
         with db.get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
                     UPDATE HUB_NetworkScanResults
                     SET Procesado = 1
-                    WHERE FechaScan = %s AND Procesado = 0
+                    WHERE FechaScan <= %s AND Procesado = 0
                 """, (fecha_scan,))
                 conn.commit()
     except Exception as e:
@@ -281,6 +285,40 @@ def limpiar_eventos_antiguos():
         print(f"[{ts()}] Error en limpieza eventos: {e}")
 
 
+def _saltar_atraso():
+    """
+    Si el worker se quedó atrasado horas (cola vieja), no tiene sentido
+    reproducir cada ciclo viejo: se descarta lo anterior a los últimos 5 min
+    para ponerse al día y evitar entradas/salidas falsas por horas de retraso.
+    """
+    try:
+        with db.get_connection() as conn:
+            with conn.cursor(as_dict=True) as cur:
+                cur.execute("""
+                    SELECT MIN(FechaScan) AS minf, MAX(FechaScan) AS maxf
+                    FROM HUB_NetworkScanResults
+                    WHERE Procesado = 0
+                """)
+                row = cur.fetchone()
+                if not row or not row.get("minf") or not row.get("maxf"):
+                    return False
+                minf, maxf = row["minf"], row["maxf"]
+                if (maxf - minf).total_seconds() <= 20 * 60:
+                    return False
+                corte = maxf - datetime.timedelta(minutes=5)
+                cur.execute("""
+                    UPDATE HUB_NetworkScanResults
+                    SET Procesado = 1
+                    WHERE Procesado = 0 AND FechaScan < %s
+                """, (corte,))
+                conn.commit()
+                print(f"[{ts()}] Cola atrasada ({minf} -> {maxf}); se descartan lecturas anteriores a {corte} y se procesa lo reciente")
+                return True
+    except Exception as e:
+        print(f"[{ts()}] Error revisando atraso: {e}")
+        return False
+
+
 def procesar_scans_pendientes():
     """
     Procesa TODOS los escaneos pendientes, en orden cronológico.
@@ -308,6 +346,7 @@ def procesar_scans_pendientes():
     tol_salida = max(int(config.get('net_tolerance_salida_min', '5') or 5),
                      intervalo_min * 2)
 
+    hubo_atraso = _saltar_atraso()
     procesados = 0
 
     while True:
@@ -404,14 +443,19 @@ def procesar_scans_pendientes():
             # al usarlos. `FechaDeteccion` es el escaneo que constató la
             # ausencia (el techo de la salida) y `UltimaVezVisto` la última vez
             # que se vio presente (el piso).
+            fecha_salida = momento
+            if hubo_atraso and ultimo_ok:
+                estimada = ultimo_ok + datetime.timedelta(minutes=max(tol_salida, 1))
+                if estimada < momento:
+                    fecha_salida = estimada
             register_presence_event(
                 device_id, 'SALIDA', 95.0,
                 f'Ausente {minutos_ausente:.0f}min, tolerancia {tol_salida}min',
-                fecha_deteccion=momento,
+                fecha_deteccion=fecha_salida,
                 ultima_vez_visto=ultimo_ok,
                 incertidumbre_min=int(round(minutos_ausente)))
             alertar_cambio_presencia(dev, 'SALIDA')
-            update_device_state(device_id, 'FUERA', momento)
+            update_device_state(device_id, 'FUERA', fecha_salida)
             print(f"[{ts()}] SALIDA: {get_device_name(dev)} "
                   f"(ventana {ultimo_ok}–{momento}, ausente {minutos_ausente:.0f}min)")
 

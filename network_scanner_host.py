@@ -73,13 +73,13 @@ try:
 except Exception as e:
     print("[scan_host] JSON invalido:", e)
     sys.exit(1)
-n = 0
-for d in datos:
-    try:
-        if db.register_scan_result(d.get("mac", ""), d.get("ip", ""), d.get("hostname")):
-            n += 1
-    except Exception as e:
-        print("[scan_host] fallo guardando", d.get("ip"), e)
+n = -1
+try:
+    n = db.register_scan_batch(datos)
+except Exception as e:
+    print("[scan_host] fallo guardando lote:", e)
+if n < 0:
+    sys.exit(1)
 print("[scan_host] guardados", n, "de", len(datos))
 '''
 
