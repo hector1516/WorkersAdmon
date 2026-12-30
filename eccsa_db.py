@@ -1390,21 +1390,10 @@ def save_service_report_signature(id_reporte, signature_base64):
                     alertar_reporte_firmado(id_reporte)
                 except Exception:
                     pass
-                try:
-                    from openwa_alerts import alertar_reporte_firmado as alerta_firma_wa
-                    # Aqui si sabemos quien firmo: se lo pasamos para que el
-                    # mensaje no salga con el nombre vacio.
-                    nombre_firma = ''
-                    try:
-                        nombre_firma = (cur.description and '') or ''
-                        cur.execute("SELECT TOP 1 Nombre FROM HUB_Users WHERE Id = %s", (int(usuario_id),))
-                        f = cur.fetchone()
-                        nombre_firma = (f.get('Nombre') if isinstance(f, dict) else (f[0] if f else '')) or ''
-                    except Exception:
-                        pass
-                    alerta_firma_wa(id_reporte, usuario_firma=nombre_firma)
-                except Exception:
-                    pass
+                # WhatsApp del reporte firmado: sale UNICAMENTE al grupo
+                # Servicios por `cron_whatsapp_firmados` (un PDF por reporte).
+                # Antes tambien se encolaba aqui a la lista de telefonos y el
+                # grupo lo mandaba aparte: el mismo reporte llegaba dos veces.
 
                 # Puntos ECCSA Legends (disparo silencioso)
                 try:
@@ -1601,6 +1590,73 @@ def registrar_puntos_servicio(id_reporte):
                 return puntos_por_persona * puntos_registrados
     except Exception as e:
         print(f"Error registrando puntos servicio para reporte {id_reporte}: {e}")
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# PUNTOS ECCSA LEGENDS POR ASISTENCIA (wa_asistencia)
+# ---------------------------------------------------------------------------
+
+def registrar_puntos_asistencia(conn, usuario_id, metrica, referencia_id=None):
+    """Otorga puntos por asistencia temprana o salida temprana.
+
+    Idempotente por (usuario, metrica, referencia_id). Solo aplica si el
+    usuario tiene passkey + nickname. `conn` puede ser la conexion del worker;
+    si es None se abre una nueva.
+    """
+    puntos_map = {
+        "asistencia_temprana": 20,
+        "salida_temprana": 20,
+    }
+    puntos = puntos_map.get(metrica)
+    if puntos is None:
+        return 0
+    try:
+        if conn is None:
+            conn = get_connection()
+            propio = True
+        else:
+            propio = False
+        cur = conn.cursor(as_dict=True)
+        try:
+            cur.execute(
+                "SELECT TOP 1 1 AS existe FROM HUB_Users u "
+                "WHERE u.Id = %s "
+                "AND u.Nickname IS NOT NULL AND LTRIM(RTRIM(u.Nickname)) <> '' "
+                "AND EXISTS (SELECT 1 FROM HUB_Passkeys p WHERE p.IdUsuario = u.Id)",
+                (int(usuario_id),),
+            )
+            if not cur.fetchone():
+                return 0
+            if referencia_id is not None:
+                cur.execute(
+                    "SELECT TOP 1 1 AS existe FROM HUB_ScoreLog "
+                    "WHERE IdUsuario = %s AND Metrica = %s AND ReferenciaId = %s",
+                    (int(usuario_id), metrica, int(referencia_id)),
+                )
+                if cur.fetchone():
+                    return 0
+            cur.execute(
+                "INSERT INTO HUB_ScoreLog (IdUsuario, Metrica, Puntos, ReferenciaId) "
+                "VALUES (%s, %s, %s, %s)",
+                (int(usuario_id), metrica, puntos, referencia_id),
+            )
+            import api.legends_core as legends_core
+            stats = legends_core.stats_usuario(cur, int(usuario_id))
+            legends_core.guardar_scores(cur, int(usuario_id), stats)
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        conn.commit()
+        return puntos
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        print(f"Error registrando puntos asistencia {metrica} para {usuario_id}: {e}")
         return 0
 
 
@@ -3191,7 +3247,7 @@ def _hora_decimal(dt):
 
 def partition_horas_extras(start_dt, end_dt, travel_hours):
     """Calcula las HORAS EXTRA respetando la jornada base de ECCSA:
-    - Lunes a viernes: 9:00 a 18:30 (incluye 1 hora de comida implícita en la jornada).
+    - Lunes a viernes: a partir de 2027-01-01 8:30 a 18:30, antes 9:00 a 18:30 (incluye 1 hora de comida implícita en la jornada).
     - Sábados: 9:30 a 13:30 (sin comida).
     - Domingo o festivo: todo el día se considera extra (triple).
 
@@ -3217,6 +3273,13 @@ def partition_horas_extras(start_dt, end_dt, travel_hours):
     def _jornada(dt):
         """Devuelve (hora_entrada, hora_salida) en decimal según el día. Domingo -> (None, None)."""
         wd = dt.weekday()
+        fecha = dt.date() if hasattr(dt, 'date') else dt
+        # A partir del 1 de enero de 2027: L-V 8:30-18:30, fines de semana descanso.
+        if fecha >= datetime.date(2027, 1, 1):
+            if wd <= 4:      # Lunes a viernes
+                return 8.5, 18.5
+            return None, None  # sabado y domingo: descanso
+        # Antes de 2027: L-V 9:00-18:30, sabado 9:30-13:30.
         if wd <= 4:      # Lunes a viernes
             return 9.0, 18.5
         elif wd == 5:    # Sábado
@@ -6168,9 +6231,64 @@ def get_ultimo_reporte_firmado():
         return None
 
 
+def reclamar_wa_dedupe(clave, chat_id, ventana='EVENTO'):
+    """
+    Reserva una clave de negocio para un chat y una ventana.
+
+    Devuelve True si es la primera vez (hay que enviar) y False si ya se
+    envió/encoló. Ante un error de BD devuelve True: es mejor un aviso posible
+    repetido que dejar al sistema mudo.
+    """
+    clave = str(clave or '').strip()
+    chat = str(chat_id or '').strip()
+    ventana = str(ventana or 'EVENTO').strip()
+    if not clave or not chat:
+        return True
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO HUB_WaDedupe (Clave, ChatId, Ventana)
+                    SELECT %s, %s, %s
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM HUB_WaDedupe
+                        WHERE Clave = %s AND ChatId = %s AND Ventana = %s
+                    )
+                """, (clave, chat, ventana, clave, chat, ventana))
+                conn.commit()
+                return cur.rowcount > 0
+    except Exception as e:
+        texto = str(e).lower()
+        if 'duplicate' in texto or '2627' in texto or 'primary key' in texto:
+            return False
+        print(f"Error reclamando dedupe de WhatsApp: {e}")
+        return True
+
+
+def limpiar_wa_dedupe(dias=90):
+    """Borra claves viejas del dedupe central. Nunca lanza."""
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM HUB_WaDedupe WHERE Creado < DATEADD(day, -%s, GETDATE())",
+                    (int(dias),))
+                conn.commit()
+                return cur.rowcount or 0
+    except Exception as e:
+        print(f"Error limpiando dedupe de WhatsApp: {e}")
+        return 0
+
+
 def queue_openwa_alerta(id_evento, chat_id, texto, adjunto=None, adjunto_nombre=None,
-                        adjunto_tipo=None):
-    """Encola un mensaje de WhatsApp. El texto entra YA renderizado."""
+                        adjunto_tipo=None, clave=None, ventana='EVENTO'):
+    """Encola un mensaje de WhatsApp. El texto entra YA renderizado.
+
+    Si viene `clave`, primero se reclama en el dedupe central: el mismo aviso
+    no se encola dos veces para el mismo chat y ventana.
+    """
+    if clave and not reclamar_wa_dedupe(clave, chat_id, ventana):
+        return False
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:

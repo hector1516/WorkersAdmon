@@ -6,10 +6,11 @@ El bot ya contesta lo que le preguntan (`wa_bot`, `wa_consultas`). Esto es el
 otro sentido: lo que el bot dice **sin que se lo pregunten**, porque falta un
 dato que solo el usuario tiene.
 
-Tres avisos, todos con la misma regla: no se manda nada fuera del horario de
-oficina (lunes a viernes 09:00-18:30, hora de México), nunca se le escribe a
-quien no tiene WhatsApp registrado y nunca se repite el mismo aviso más de lo
-que dice `HUB_Config`.
+Todos los pendientes de una persona van en **un solo mensaje al día**. No se
+manda nada fuera del horario de oficina (lunes a viernes 08:30-18:30 a partir
+de 2027, antes 09:00-18:30; sábados y domingos descanso), ni a quien no tiene
+WhatsApp registrado, y nunca se repite el mismo aviso más de lo que dice
+`HUB_Config`.
 
   1. **KM**: los kilómetros son **semanales**. Si el auto asignado no tiene
      lectura desde el lunes a las 00:00, se le recuerda a su conductor **una vez
@@ -21,13 +22,14 @@ que dice `HUB_Config`.
      `govale_recordatorio_dias_max` días (default 15) ya no se recuerda: es la
      misma regla de `cron_vales_recordatorios`, y son tickets que no se van a
      subir, así que insistir solo molesta.
-     Con `wa_rec_vale_individual` encendido se manda **uno por vale**, con
-     folio, monto, fecha y el enlace a `https://field.ecc-sa.com.mx/vales`.
-     Se usa una forma u otra, nunca las dos: el resumen agrupado es el de
-     fábrica y el individual es el que se pidió para que el técnico tenga a
-     mano el enlace de cada vale.
-  3. **RESUMEN**: el lunes entre 09:00 y 09:30, un resumen corto con lo que el
-     usuario tiene pendiente. Sin datos no hay mensaje.
+     Con `wa_rec_vale_individual` encendido se incluye el detalle con folio,
+     monto, fecha y el enlace de cada vale, pero **todo va en el mismo mensaje**
+     consolidado con los demás pendientes.
+  3. **REPORTE**: reportes sin firma, agrupados por técnico en ese mismo mensaje.
+  4. **GUARDIA**: un día antes, un solo mensaje directo al ingeniero de guardia.
+
+El resumen del lunes ya no sale como aviso aparte: vive en el resumen diario
+de las 18:30 (`wa_resumen_diario`).
 
 ## Dedupe
 
@@ -95,7 +97,6 @@ CLAVES_CONFIG = (
     "wa_rec_vale_horas",
     "wa_rec_vale_max",
     "wa_rec_vale_individual",
-    "wa_rec_resumen",
     "wa_rec_max_dia",
     "govale_recordatorio_dias_max",
     "wa_rec_reporte",
@@ -108,8 +109,7 @@ DEFAULTS = {
     "vale_horas": 48,
     "vale_max": 3,
     "vale_individual": False,
-    "resumen": True,
-    "max_dia": 3,
+    "max_dia": 1,
     "vale_dias_max": 15,
     "reporte": True,
     "reporte_dias": 3,
@@ -123,7 +123,7 @@ ENLACE_VALES = "https://field.ecc-sa.com.mx/vales"
 
 SQL_CONFIG = (
     "SELECT Clave, CAST(Valor AS VARCHAR(200)) FROM HUB_Config "
-    "WHERE Clave IN (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    "WHERE Clave IN (" + ", ".join(["%s"] * len(CLAVES_CONFIG)) + ")"
 )
 
 SQL_CONTEO_DIA = (
@@ -214,20 +214,6 @@ SQL_KM_MES = (
     "WHERE IdUsuario = %s AND FechaHora >= %s"
 )
 
-SQL_RESUMEN_VALES = (
-    "SELECT COUNT(*) FROM HUB_SolicitudVales v "
-    "WHERE v.IdSolicitante = %s AND v.Estatus = 'GENERADO' "
-    "  AND NOT EXISTS (SELECT 1 FROM HUB_OxxoGasTickets t "
-    "                  WHERE t.IdSolicitudVale = v.Id)"
-)
-
-SQL_RESUMEN_REPORTES = (
-    "SELECT COUNT(*) FROM ReportesServicio r "
-    "JOIN ReportesServicioTecnicos t ON t.IdReporte = r.IdReporte "
-    "WHERE t.IdUsuario = %s AND ISNULL(r.Eliminado, 0) = 0 "
-    "  AND r.Fecha >= %s AND r.Fecha < %s"
-)
-
 SQL_REPORTES_SIN_FIRMA = (
     "SELECT r.IdReporte, r.Folio, r.Cliente, r.Tecnico, r.Fecha, "
     "       DATEDIFF(DAY, r.Fecha, GETDATE()) AS Dias, "
@@ -241,6 +227,18 @@ SQL_REPORTES_SIN_FIRMA = (
     "  AND DATEDIFF(DAY, r.Fecha, GETDATE()) >= %s "
     "ORDER BY r.Fecha ASC, r.IdReporte ASC"
 )
+
+SQL_GUARDIAS_PROXIMAS = (
+    "SELECT g.Id, g.FechaInicio, g.FechaFin, g.IdUsuario, g.Tipo, g.Notas, "
+    "       u.Nombre, w.Telefono "
+    "FROM HUB_Guardias g "
+    "JOIN HUB_Users u ON u.Id = g.IdUsuario AND u.Activo = 1 "
+    "LEFT JOIN HUB_UsuariosWhatsapp w ON w.IdUsuario = u.Id AND w.Activo = 1 "
+    "WHERE g.FechaInicio >= GETDATE() "
+    "  AND g.FechaInicio <= DATEADD(day, 7, GETDATE()) "
+    "ORDER BY g.FechaInicio ASC"
+)
+
 
 
 # ── Utilidades ───────────────────────────────────────────────────────────────
@@ -336,14 +334,6 @@ def en_ventana(ahora):
     return HORA_INICIO * 60 + MINUTO_INICIO <= minutos <= HORA_FIN * 60 + MINUTO_FIN
 
 
-def es_resumen(ahora):
-    """Lunes entre 09:00 y 09:30."""
-    if ahora.weekday() != 0:
-        return False
-    minutos = ahora.hour * 60 + ahora.minute
-    return RESUMEN_DESDE <= minutos <= RESUMEN_HASTA
-
-
 # ── Configuración ────────────────────────────────────────────────────────────
 
 def leer_config(conn):
@@ -365,7 +355,6 @@ def leer_config(conn):
         "vale_max": _ent(valores.get("wa_rec_vale_max"), DEFAULTS["vale_max"]),
         "vale_individual": _flag(valores.get("wa_rec_vale_individual"),
                                  DEFAULTS["vale_individual"]),
-        "resumen": _flag(valores.get("wa_rec_resumen"), DEFAULTS["resumen"]),
         "max_dia": _ent(valores.get("wa_rec_max_dia"), DEFAULTS["max_dia"]),
         "vale_dias_max": _ent(valores.get("govale_recordatorio_dias_max"),
                               DEFAULTS["vale_dias_max"]),
@@ -551,12 +540,18 @@ def _candidatos_km(conn, cfg, ahora):
                      f"({str(placas or '').strip()}). "
                      "¿Me pasas la lectura del odómetro?")
 
-        semana = desde_lunes(ahora).date().isoformat()
+        # Una sola notificación por episodio pendiente: si sigue sin registrar
+        # lectura, no se repite la semana siguiente. Cuando registra una
+        # lectura nueva y luego vuelve a faltar otra semana, la clave cambia y
+        # se avisa una vez más.
+        ultima_txt = (ultima.strftime("%Y-%m-%d")
+                      if hasattr(ultima, "strftime") else str(ultima or "nunca"))
         salida.append({
             "tipo": "KM",
-            "clave": f"{auto_id}:{semana}",
+            "clave": f"{auto_id}:{ultima_txt}",
             "usuario_id": usuario_id,
             "telefono": telefono,
+            "nombre": str(nombre or "").strip(),
             "texto": texto,
             "motivo": f"km auto {auto_id}",
         })
@@ -611,6 +606,7 @@ def _candidatos_vales(conn, cfg, ahora):
             "clave": f"u{usuario_id}:{ids}",
             "usuario_id": usuario_id,
             "telefono": telefono,
+            "nombre": nombre,
             "texto": texto,
             "motivo": f"{len(vales)} vale(s) sin comprobante",
         })
@@ -640,6 +636,7 @@ def _candidatos_vales_individual(conn, cfg, ahora):
                 "clave": f"v{vale_id}",
                 "usuario_id": usuario_id,
                 "telefono": telefono,
+                "nombre": nombre,
                 "texto": texto,
                 "motivo": f"vale {folio} sin comprobante",
             })
@@ -647,15 +644,32 @@ def _candidatos_vales_individual(conn, cfg, ahora):
 
 
 def _candidatos_reportes(conn, cfg, ahora):
-    """Un recordatorio por reporte sin firma, al técnico que lo hizo."""
+    """Un recordatorio por reporte sin firma, al técnico que lo hizo.
+
+    Una vez que se recordó un reporte, nunca se vuelve a recordar: se filtran
+    aquí los que ya tienen un registro exitoso en HUB_WaRecordatorios, además
+    del `_ya_evento` del ciclo. Así el aviso es one-shot aunque el marcador
+    del ciclo no haya quedado bien.
+    """
     if not cfg.get("reporte", True):
         return []
+    # Reportes ya recordados (Ok=1) — nunca se repiten.
+    ya_recordados = set()
+    try:
+        for r in _filas(conn, "SELECT Clave FROM HUB_WaRecordatorios "
+                              "WHERE Tipo = %s AND Ok = 1", ("REPORTE",)):
+            if r and r[0]:
+                ya_recordados.add(str(r[0]).strip())
+    except Exception:
+        pass
     salida = []
     for fila in _filas(conn, SQL_REPORTES_SIN_FIRMA,
                        (cfg.get("reporte_dias", 3),)):
         try:
             id_reporte, usuario_id = int(fila[0]), int(fila[6])
         except (TypeError, ValueError, IndexError):
+            continue
+        if f"r{id_reporte}" in ya_recordados:
             continue
         folio = str(fila[1] or f"RS-{id_reporte:05d}").strip()
         cliente = str(fila[2] or "").strip()
@@ -677,69 +691,53 @@ def _candidatos_reportes(conn, cfg, ahora):
     return salida
 
 
-def _candidatos_resumen(conn, ahora):
+def _candidatos_guardias(conn, cfg, ahora):
+    """Avisa 1 dia antes al ingeniero de guardia. Una sola notificacion.
+
+    One-shot por guardia. Antes tambien se mandaba al grupo; ahora el
+    ingeniero recibe un solo mensaje directo (el grupo ya ve la guardia en su
+    resumen diario).
     """
-    Resumen del lunes: un mensaje por usuario con WhatsApp que tenga datos.
-    Los kilómetros usan el mismo cálculo que `wa_consultas._respuesta_km`
-    (recorrido = lectura mayor menos menor del mes), no la suma de odómetros.
-    """
-    lunes_actual = ahora.date() - timedelta(days=ahora.weekday())
-    ini = lunes_actual - timedelta(days=7)
-    fin = lunes_actual
-    desde_mes = datetime(ahora.year, ahora.month, 1)
     salida = []
+    ya_recordados = set()
+    try:
+        for r in _filas(conn, "SELECT Clave FROM HUB_WaRecordatorios WHERE Tipo = %s AND Ok = 1", ("GUARDIA",)):
+            if r and r[0]:
+                ya_recordados.add(str(r[0]).strip())
+    except Exception:
+        pass
 
-    for fila in _filas(conn, SQL_USUARIOS_WA, ()):
+    for fila in _filas(conn, SQL_GUARDIAS_PROXIMAS, ()):
         try:
-            usuario_id = int(fila[0])
-        except (TypeError, ValueError):
+            id_guardia = int(fila[0])
+            id_usuario = int(fila[3])
+        except (TypeError, ValueError, IndexError):
             continue
-        nombre = str(fila[1] or "").strip()
-
-        vales = _una(conn, SQL_RESUMEN_VALES, (usuario_id,))
+        fecha_ini = str(fila[1])[:10] if fila[1] else ""
+        fecha_fin = str(fila[2])[:10] if fila[2] else ""
+        nombre = str(fila[6] or "Ingeniero").strip()
+        telefono = str(fila[7] or "").strip()
         try:
-            vales = int(vales[0] or 0) if vales else 0
-        except (TypeError, ValueError):
-            vales = 0
+            from datetime import datetime, timedelta
+            fi = datetime.strptime(fecha_ini, "%Y-%m-%d").date()
+            if fi != (ahora.date() + timedelta(days=1)):
+                continue
+        except Exception:
+            continue
 
-        reportes = _una(conn, SQL_RESUMEN_REPORTES, (usuario_id, ini, fin))
-        try:
-            reportes = int(reportes[0] or 0) if reportes else 0
-        except (TypeError, ValueError):
-            reportes = 0
+        if telefono and ("g" + str(id_guardia) + "_dir") not in ya_recordados:
+            salida.append({
+                "tipo": "GUARDIA",
+                "clave": "g" + str(id_guardia) + "_dir",
+                "usuario_id": id_usuario,
+                "telefono": telefono,
+                "nombre": nombre,
+                "texto": ("Manana empieza tu guardia (" + fecha_ini + " a " + fecha_fin + "). " +
+                          "Comparte la liga si sale un servicio: " +
+                          "https://field.ecc-sa.com.mx/reportes"),
+                "motivo": "guardia " + fecha_ini + " directo",
+            })
 
-        km = ""
-        try:
-            # Solo se pide el texto si hay lecturas este mes: `_respuesta_km`
-            # siempre devuelve algo, y «no tienes kilómetros» no es un dato que
-            # merezca un aviso (sería un resumen para todo el mundo).
-            tiene = _una(conn, SQL_KM_MES, (usuario_id, desde_mes))
-            if tiene and int(tiene[0] or 0):
-                import wa_consultas
-                km = wa_consultas._respuesta_km(conn, usuario_id)
-        except Exception as exc:
-            print(f"[{WORKER}] sin kilómetros de {usuario_id}: {exc}")
-
-        lineas = []
-        if vales:
-            lineas.append(f"- Vales pendientes de comprobante: {vales}")
-        if km:
-            lineas.append(f"- Kilómetros: {km}")
-        if reportes:
-            lineas.append(f"- Reportes de servicio de la semana pasada: {reportes}")
-        if not lineas:
-            continue        # sin datos no se manda nada
-
-        texto = (f"Hola {nombre}, tu resumen de la semana:\n"
-                 + "\n".join(lineas))
-        salida.append({
-            "tipo": "RESUMEN",
-            "clave": f"lunes-{ahora.date().isoformat()}",
-            "usuario_id": usuario_id,
-            "telefono": fila[2],
-            "texto": texto,
-            "motivo": "resumen lunes",
-        })
     return salida
 
 
@@ -778,6 +776,30 @@ def _permitido(conn, candidato, cfg, ahora):
     return True
 
 
+def _sin_saludo(texto, nombre):
+    """Quita el «Hola Nombre, » para combinar varios avisos sin repetirlo."""
+    texto = str(texto or "").strip()
+    if nombre:
+        prefijo = f"Hola {nombre}, "
+        if texto.startswith(prefijo):
+            return texto[len(prefijo):]
+    return texto
+
+
+def _texto_combinado(candidatos):
+    """Un solo WhatsApp por persona con todos sus pendientes del dia."""
+    if len(candidatos) == 1:
+        return candidatos[0]["texto"]
+    nombre = next((str(c.get("nombre") or "").strip()
+                   for c in candidatos if c.get("nombre")), "")
+    lineas = [f"Hola {nombre}, tienes pendientes:" if nombre
+              else "Tienes pendientes:"]
+    for candidato in candidatos:
+        cuerpo = _sin_saludo(candidato.get("texto"), nombre)
+        lineas.append(f"- {cuerpo}")
+    return "\n".join(lineas)[:3900]
+
+
 # ── Ciclo ────────────────────────────────────────────────────────────────────
 
 def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
@@ -809,13 +831,12 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
         else:
             candidatos += _candidatos_vales(conn, cfg, ahora)
         candidatos += _candidatos_reportes(conn, cfg, ahora)
-        if cfg["resumen"] and es_resumen(ahora):
-            candidatos += _candidatos_resumen(conn, ahora)
+        candidatos += _candidatos_guardias(conn, cfg, ahora)
 
         hoy = ahora.date()
         hoy_por_usuario = _contar_hoy(conn, hoy)
-        partes = []
-
+        por_usuario = {}
+        orden = []
         for candidato in candidatos:
             usuario_id = candidato["usuario_id"]
             if hoy_por_usuario.get(usuario_id, 0) >= cfg["max_dia"]:
@@ -826,31 +847,37 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
                 continue
             if not _permitido(conn, candidato, cfg, ahora):
                 continue
+            if usuario_id not in por_usuario:
+                por_usuario[usuario_id] = []
+                orden.append(usuario_id)
+            por_usuario[usuario_id].append(candidato)
 
-            # Igual que en asistencia: marcar antes de enviar. OpenWA cierra la
-            # conexión cacheada al leer su configuración; si el registro va
-            # después, falla y el aviso se repite en cada ciclo.
-            if not _registrar(conn, candidato, ahora, False, ""):
+        partes = []
+        for usuario_id in orden:
+            lista = por_usuario[usuario_id]
+            registrados = [c for c in lista
+                           if _registrar(conn, c, ahora, False, "")]
+            if not registrados:
                 continue
-            ok, detalle = _enviar_seguro(enviar, candidato["telefono"],
-                                         candidato["texto"])
+            texto = _texto_combinado(registrados)
+            ok, detalle = _enviar_seguro(enviar, registrados[0]["telefono"],
+                                         texto)
             if ok:
-                _marcar_enviado(conn, candidato, ahora)
+                for candidato in registrados:
+                    _marcar_enviado(conn, candidato, ahora)
                 enviados += 1
-                hoy_por_usuario[usuario_id] = hoy_por_usuario.get(usuario_id, 0) + 1
-                partes.append(candidato["tipo"].lower())
+                hoy_por_usuario[usuario_id] = (
+                    hoy_por_usuario.get(usuario_id, 0) + 1)
+                partes.append("recordatorio")
             else:
-                _marcar_fallo(conn, candidato, ahora, detalle)
-                _log(f"no se pudo enviar {candidato['motivo']} "
-                     f"a {usuario_id}: {detalle}")
+                for candidato in registrados:
+                    _marcar_fallo(conn, candidato, ahora, detalle)
+                motivos = ", ".join(c["motivo"] for c in registrados)
+                _log(f"no se pudo enviar {motivos} a {usuario_id}: {detalle}")
 
         if not partes:
             return "nada que mandar", 0
-        conteo = {}
-        for tipo in partes:
-            conteo[tipo] = conteo.get(tipo, 0) + 1
-        resumen = ", ".join(f"{k}={v}" for k, v in sorted(conteo.items()))
-        return f"enviados: {resumen}", enviados
+        return f"enviados: recordatorios={len(partes)}", enviados
     finally:
         if propio:
             try:

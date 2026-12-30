@@ -50,6 +50,10 @@ METRICAS: dict[str, int] = {
     "servicio": 0,          # se calcula por horas trabajadas
     "firma_remota": 8,
     "racha_dia": 3,         # bonus diario, lo otorga el auditor
+    # Asistencia por red (wa_asistencia): llegar temprano y salir temprano
+    # valen mucho.
+    "asistencia_temprana": 20,
+    "salida_temprana": 20,
     "vale_generado": -2,    # solo cuando el vale queda GENERADO/CERRADO
     "comida_reporte": -1,
     # Métricas de oficina (Admon)
@@ -107,6 +111,16 @@ METRICAS_INFO: dict[str, dict[str, Any]] = {
         "nombre": "Racha diaria", "icono": "🔥", "tipo": "positivo",
         "descripcion": "Un bonus por mantener actividad día con día.",
         "como": "Haz al menos una actividad positiva cada día.",
+    },
+    "asistencia_temprana": {
+        "nombre": "Llegada temprana", "icono": "⏰", "tipo": "positivo",
+        "descripcion": "Llegar a la oficina al menos 20 minutos antes de la hora esperada.",
+        "como": "Tu primer escaneo del día debe ser temprano.",
+    },
+    "salida_temprana": {
+        "nombre": "Salida temprana", "icono": "🚪", "tipo": "positivo",
+        "descripcion": "Salir de la oficina al menos 15 minutos antes de la hora de salida.",
+        "como": "Tu último escaneo del día debe ser antes de la hora de salida.",
     },
     "vale_generado": {
         "nombre": "Vale generado", "icono": "⛽", "tipo": "negativo",

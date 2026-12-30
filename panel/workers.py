@@ -169,7 +169,7 @@ CATALOGO = {
             "vehículo y semana), ticket OxxoGas capturado en Field, "
             "cotización firmada y cotización facturada. El reporte firmado no "
             "pasa por aquí: Field lo manda directo al creador y a los "
-            "técnicos involucrados. Fuera de lunes a viernes 09:00-18:30 "
+            "técnicos involucrados. Fuera de lunes a viernes 08:30-18:30 (2027) "
             "(hora México) nada sale: se acumula y al siguiente día laboral se "
             "entrega UN resumen por usuario. El reparto se hace al detectar el "
             "evento, no al enviar. Lógica en notif_dispatch.py."),
@@ -221,57 +221,44 @@ CATALOGO = {
     },
     # ── Recordatorios proactivos del bot de WhatsApp (fase C) ─────────────────
     "wa_recordatorios": {
-        "desc": "Recordatorios de WhatsApp (km, vales y resumen del lunes)",
-        "cadencia": "cada 15 min · ventana L-V 09:00-18:30",
+        "desc": "Recordatorios de WhatsApp (km, vales, reportes y guardias)",
+        "cadencia": "cada 15 min · ventana L-V 08:30-18:30 (2027)",
         "app": "WhatsApp",
         "descripcion": (
             "El otro sentido del bot: avisa lo que FALTA sin que se lo "
-            "pregunten. (1) Un auto asignado lleva wa_rec_km_dias días sin "
-            "lectura de odómetro: se le pide al conductor, máximo una vez cada "
-            "3 días por auto. (2) Un vale GENERADO lleva más de "
-            "wa_rec_vale_horas horas sin comprobante en HUB_OxxoGasTickets: se "
-            "le recuerda al solicitante en un solo mensaje con todos sus vales "
-            "pendientes, una vez al día y máximo wa_rec_vale_max veces por "
-            "persona; un vale con más de govale_recordatorio_dias_max días "
-            "(15 por omisión) ya no se recuerda, igual que en "
-            "cron_vales_recordatorios. (3) El lunes 09:00-09:30 manda un "
-            "resumen con vales pendientes, kilómetros del mes y reportes de la "
-            "semana pasada; sin datos no manda nada. Solo a quien tiene "
-            "WhatsApp en HUB_UsuariosWhatsapp, fuera de la ventana L-V "
-            "09:00-18:30 no sale nada y nunca más de wa_rec_max_dia mensajes "
-            "por usuario al día. El dedupe vive en HUB_WaRecordatorios "
-            "(también los fallos, Ok=0)."),
+            "pregunten. Junta todos los pendientes de cada persona en UN solo "
+            "mensaje diario: (1) auto asignado sin lectura de odómetro (una "
+            "sola vez por episodio pendiente, hasta que registre lectura); "
+            "(2) vale GENERADO sin "
+            "comprobante pasado wa_rec_vale_horas, máximo wa_rec_vale_max "
+            "veces por persona y sin recordar vales de más de "
+            "govale_recordatorio_dias_max días; (3) reportes sin firma, "
+            "agrupados por técnico; (4) guardia del día siguiente, un solo "
+            "mensaje directo al ingeniero. Solo a quien tiene WhatsApp en "
+            "HUB_UsuariosWhatsapp, fuera de la ventana L-V 08:30-18:30 (2027) "
+            "no sale nada. El dedupe vive en HUB_WaRecordatorios (también los "
+            "fallos, Ok=0)."),
     },
     # ── Resumen diario por WhatsApp ──────────────────────────────────────────
     "wa_resumen_diario": {
-        "desc": "Resumen diario por WhatsApp (vales, reportes y kilómetros)",
-        "cadencia": "cada 5 min · envía desde wa_resumen_hora (18:30)",
+        "desc": "Resumen diario por WhatsApp (retirado)",
+        "cadencia": "retirado · ya no envía",
         "app": "WhatsApp",
         "descripcion": (
-            "A la hora de wa_resumen_hora (18:30 por omisión) manda UN mensaje "
-            "corto con el día: vales solicitados, generados y pendientes de "
-            "comprobante, tickets OxxoGas sin vale, reportes de servicio sin "
-            "firmar, kilómetros de la semana sin registrar y llegadas tarde de "
-            "hoy. Solo a los teléfonos de wa_resumen_telefonos (separados por "
-            "comas); sin teléfonos no manda nada y lo deja en el log. Una vez "
-            "al día: la fecha del último envío vive en HUB_Config "
-            "wa_resumen_ultimo, así que un reinicio no lo repite. Respeta el "
-            "interruptor del canal WhatsApp y wa_resumen_activo=0. Sin emojis; "
-            "incluye enlaces a Field (vales, reportes, kilómetros)."),
+            "Worker retirado el 2026-12-29: el resumen diario de WhatsApp se "
+            "quitó. El proceso sigue latiendo para no romper supervisor, pero "
+            "no manda ni marca nada. Se conserva el archivo como referencia."),
     },
     # ── Cumpleaños, aniversarios y cotizaciones listas para facturar ─────────
     "wa_eventos_diarios": {
-        "desc": "Cumpleaños, aniversarios y cotizaciones por facturar",
+        "desc": "Cumpleaños y aniversarios",
         "cadencia": "cada 5 min · envía a las 09:00 (hora México)",
         "app": "WhatsApp",
         "descripcion": (
-            "A las 9:00 manda dos tipos de aviso, una sola vez al día. "
-            "Cumpleaños y aniversarios: mensaje personal al festejado y aviso "
-            "a los demás colaboradores con WhatsApp. Cotizaciones de "
-            "materiales en estado listo para facturar (Color=1): resumen "
-            "diario al autor de cada cotización y copia a los ids de "
-            "wa_cotiza_copia (Rosy y Priscila por omisión), con folio, cliente, "
-            "fecha, días transcurridos, descripción y enlace a Admon. "
+            "A las 9:00 manda, una sola vez al día, un mensaje personal al "
+            "festejado por cumpleaños o aniversario y un aviso a los demás "
+            "colaboradores con WhatsApp. Las cotizaciones listas para facturar "
+            "ya no salen aquí: van en el resumen diario de las 18:30. "
             "Se apaga con wa_eventos_activo=0."),
     },
     # ── Avisos de reglas de correo por WhatsApp ─────────────────────────────
@@ -280,12 +267,12 @@ CATALOGO = {
         "cadencia": "cada 60 s",
         "app": "Mailbox",
         "descripcion": (
-            "Drena la cola HUB_MailboxAvisosWa. Manda por WhatsApp el correo "
-            "que coincide con una regla NOTIFICAR_WA: remitente, asunto, fecha, "
-            "texto o resumen y enlace a Mailbox. Si el texto visible pasa de "
-            "1200 caracteres lo resume con IA y lo dice explícitamente; si no, "
-            "manda el texto tal cual. Adjunta hasta 3 PDF de 10 MB (20 MB en "
-            "total), leídos de IMAP sin guardarse en disco."),
+            "Drena la cola HUB_MailboxAvisosWa. Manda por WhatsApp UN mensaje "
+            "compacto por correo que coincide con una regla NOTIFICAR_WA: "
+            "remitente, asunto, fecha, texto o resumen y enlace a Mailbox. Si "
+            "al mismo usuario le tocan varios en un ciclo, salen en un solo "
+            "resumen con sus enlaces. No manda PDFs automáticos: se abren desde "
+            "Mailbox."),
     },
     # ── Crónica semanal con IA del grupo ECCSita ────────────────────────────
     "wa_grupo_semana": {
@@ -306,26 +293,20 @@ CATALOGO = {
     },
     # ── Avisos de asistencia por WhatsApp (solo al propio empleado) ───────────
     "wa_asistencia": {
-        "desc": "Avisos de asistencia (entrada, ausencia, salida, resumen)",
+        "desc": "Avisos de asistencia (solo excepciones)",
         "cadencia": "cada 5 min · ventana 08:00-19:30 (sábado hasta 14:30)",
         "app": "WhatsApp",
         "descripcion": (
             "Convierte los escaneos de red en avisos al PROPIO empleado, nunca "
-            "a su jefe. (1) Entrada: primer escaneo del día; texto de puntual, "
-            "tarde (con memoria de ayer y de la semana) o temprano. (2) "
-            "Ausencia: sin escaneo avisa a los wa_asist_ausencia_min minutos "
-            "de la entrada y otra vez a las 13:00. (3) Salida: cuando lleva "
-            "wa_asist_salida_gap_min minutos sin escaneo pasadas las 17:00 (el "
-            "fin de semana, 30 min antes de la salida del turno); si el último "
-            "escaneo fue 15 min o más antes de la salida, lo dice. "
-            "(4) Viernes 18:30: días presente, llegadas tarde y racha, si hay "
-            "datos. El horario es el turno del usuario (HUB_UsuarioTurno sobre "
-            "HUB_Turnos: L-V, sábado y domingo; un fin de semana sin horas es "
-            "descanso y no avisa) y solo se escribe a quien tiene WhatsApp en "
-            "HUB_UsuariosWhatsapp y un dispositivo activo en "
-            "HUB_NetworkDevices. Máximo wa_asist_max_dia avisos por persona al "
-            "día (el resumen no cuenta). El dedupe vive en "
-            "HUB_WaAsistenciaAvisos (también los fallos, Ok=0)."),
+            "a su jefe. Por omisión solo avisa excepciones: llegada tarde, "
+            "salida temprana y ausencia larga (3 días); la entrada y salida "
+            "normales no se notifican. Con wa_asist_rutina=1 vuelve a avisar "
+            "también entrada y salida diarias. El resumen de los viernes se "
+            "quitó el 2026-12-29. El horario es el turno del usuario; solo se "
+            "escribe a quien tiene WhatsApp en HUB_UsuariosWhatsapp y un "
+            "dispositivo activo en HUB_NetworkDevices. Máximo wa_asist_max_dia "
+            "avisos por persona al día. El dedupe vive en HUB_WaAsistenciaAvisos "
+            "(también los fallos, Ok=0)."),
     },
     # ── Workers de Field (migrados de `field` el 2026-09-26, código en api/) ──
     "avisos": {

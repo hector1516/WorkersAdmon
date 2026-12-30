@@ -1,9 +1,12 @@
 """wa_fotos_gallery.py - Worker que permite subir fotos a photo-gallery desde WhatsApp.
 
 Flujo (solo por menú):
-  1. Usuario envía "menu" / "subir" -> bot pide foto
+  1. Usuario envía "menu fotos" / "subir" -> bot pide foto
   2. Usuario envía foto -> bot pregunta qué es (reporte/vale/evidencia)
   3. Usuario elige tipo y da referencia/fecha -> bot sube y confirma
+
+El menú general sigue en wa_bot. Este worker solo atiende los comandos
+explícitos de galería; así «menú» no produce dos respuestas.
 
 Corre como worker cada 15 segundos.
 """
@@ -13,6 +16,7 @@ import time
 import json
 import re
 import datetime
+import unicodedata
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -32,19 +36,33 @@ GALLERY_URL = os.environ.get("GALLERY_URL", "https://photos.ecc-sa.com.mx")
 
 MENU_TEXTO = (
     "📷 Galería ECCSA - ¿Qué quieres hacer?\n\n"
-    "1. 📸 Subir fotos\n"
-    "2. 📁 Ver álbumes\n"
-    "3. ❓ Ayuda\n\n"
-    "Responde con el número de la opción."
+    "1. 📸 Subir fotos -> escribe *subir*\n"
+    "2. 📁 Ver álbumes -> escribe *albumes*\n"
+    "3. ❓ Ayuda -> escribe *ayuda fotos*\n\n"
+    "Ver galería: " + GALLERY_URL
 )
 
 AYUDA_TEXTO = (
     "❓ Ayuda - Galería ECCSA\n\n"
-    "📸 Subir fotos: envía \"1\" o \"subir\" y luego envía la foto\n"
-    "📁 Ver álbumes: envía \"2\" o \"albumes\"\n"
+    "📸 Subir fotos: envía *subir* y luego envía la foto\n"
+    "📁 Ver álbumes: envía *albumes*\n"
     "🔗 Ver galería: " + GALLERY_URL + "\n\n"
     "Las fotos no llevan tu nombre. Cualquiera del equipo las ve.\n"
     "Los álbumes son días del calendario."
+)
+
+# Intents que pertenecen a la galería. El menú general («menú», números,
+# «ayuda») queda fuera a propósito: lo contesta wa_bot.
+INTENTOS_GALERIA = (
+    "menu fotos",
+    "fotos",
+    "galeria",
+    "subir",
+    "subir fotos",
+    "subir foto",
+    "albumes",
+    "ayuda fotos",
+    "help fotos",
 )
 
 TIPO_MENU = (
@@ -55,6 +73,18 @@ TIPO_MENU = (
     "4. Cancelar\n\n"
     "Responde con el número."
 )
+
+
+def _normalizar(texto):
+    """Minúsculas, sin acentos y espacios colapsados (para comparar)."""
+    txt = unicodedata.normalize("NFD", str(texto or ""))
+    txt = "".join(c for c in txt if unicodedata.category(c) != "Mn")
+    return " ".join(txt.lower().split())
+
+
+def es_intento_galeria(texto):
+    """¿Este mensaje es un comando de la galería y no del bot general?"""
+    return _normalizar(texto) in INTENTOS_GALERIA
 
 
 def _normalizar_telefono(tel):
@@ -299,7 +329,7 @@ def _limpiar_expirados():
             raise
 
         for e in expirados:
-            _enviar_texto(e.get("Telefono"), "⏰ Tu solicitud de subir foto expiró. Envía *menu* y elige 1 para subir otra.")
+            _enviar_texto(e.get("Telefono"), "⏰ Tu solicitud de subir foto expiró. Envía *menu fotos* y elige *subir* para subir otra.")
     except Exception as e:
         log.warning("Error limpiando expirados: %s", e)
 
@@ -373,7 +403,7 @@ def _subir_estado(estado, telefono):
     tipo = estado.get("Tipo")
     referencia = estado.get("Referencia")
     if not (media_id and chat_id and fecha):
-        _enviar_texto(telefono, "Faltan datos de la foto. Envía *menu* y empieza de nuevo.")
+        _enviar_texto(telefono, "Faltan datos de la foto. Envía *menu fotos* y empieza de nuevo.")
         _actualizar_estado(estado["Id"], Estado="cancelado")
         return False
 
@@ -398,20 +428,20 @@ def _subir_estado(estado, telefono):
 
 
 def _procesar_comando_menu(telefono, texto, id_usuario):
-    t = (texto or "").strip().lower()
-    if t in ("menu", "opciones", "0"):
+    t = _normalizar(texto)
+    if t in ("menu fotos", "fotos", "galeria"):
         _enviar_texto(telefono, MENU_TEXTO)
         return True
-    if t in ("1", "subir", "subir fotos", "subir foto"):
+    if t in ("subir", "subir fotos", "subir foto"):
         if _crear_estado_esperando_foto(id_usuario, telefono):
             _enviar_texto(telefono, "📸 Envía la foto que quieres subir.\n(Proceso solo por menú; si te equivocas responde *cancelar*.)")
         else:
             _enviar_texto(telefono, "No pude iniciar la subida. Intenta de nuevo.")
         return True
-    if t in ("2", "albumes", "álbumes"):
+    if t == "albumes":
         _enviar_texto(telefono, _menu_albumes())
         return True
-    if t in ("3", "ayuda", "help"):
+    if t in ("ayuda fotos", "help fotos"):
         _enviar_texto(telefono, AYUDA_TEXTO)
         return True
     return False
@@ -437,7 +467,7 @@ def _procesar_mensaje_entrante(msg):
     estado_activo = _get_estado(telefono, ["esperando_foto", "esperando_tipo", "esperando_fecha", "esperando_reporte", "esperando_vale"])
     if estado_activo and texto_lower in ("cancelar", "cancela"):
         _actualizar_estado(estado_activo["Id"], Estado="cancelado")
-        _enviar_texto(telefono, "Cancelado. Envía *menu* cuando quieras.")
+        _enviar_texto(telefono, "Cancelado. Envía *menu fotos* cuando quieras.")
         _marcar_procesado(msg_id)
         return
 
@@ -450,7 +480,7 @@ def _procesar_mensaje_entrante(msg):
     if _es_imagen(crudo):
         estado = _get_estado(telefono, ["esperando_foto"])
         if not estado:
-            _enviar_texto(telefono, "Para subir fotos usa el menú: envía *menu* y elige *1. Subir fotos*.")
+            _enviar_texto(telefono, "Para subir fotos usa el menú: envía *menu fotos* y elige *subir*.")
             _marcar_procesado(msg_id)
             return
         media_id = _get_media_id(crudo)
@@ -485,7 +515,7 @@ def _procesar_mensaje_entrante(msg):
             _enviar_texto(telefono, "¿A qué fecha/álbum lo guardo?\n\n" + _menu_albumes())
         elif texto_lower == "4":
             _actualizar_estado(estado_tipo["Id"], Estado="cancelado")
-            _enviar_texto(telefono, "Cancelado. Envía *menu* cuando quieras.")
+            _enviar_texto(telefono, "Cancelado. Envía *menu fotos* cuando quieras.")
         else:
             _enviar_texto(telefono, TIPO_MENU)
         _marcar_procesado(msg_id)
@@ -518,7 +548,7 @@ def _procesar_mensaje_entrante(msg):
             estado_full["FechaSeleccionada"] = fecha
             _subir_estado(estado_full, telefono)
         else:
-            _enviar_texto(telefono, "No encontré la solicitud activa. Envía *menu* para iniciar.")
+            _enviar_texto(telefono, "No encontré la solicitud activa. Envía *menu fotos* para iniciar.")
         _marcar_procesado(msg_id)
         return
 

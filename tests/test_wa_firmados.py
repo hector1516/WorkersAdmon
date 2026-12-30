@@ -62,8 +62,7 @@ class WorkerFirmados(unittest.TestCase):
         self.pdf = {11: b'%PDF-11', 12: b'%PDF-12'}
 
         self._orig = (wf._cfg_get, wf._cfg_set, wf._reportes_firmados_desde,
-                      wf._ultimo_id_firmado, wf.ow, oa._datos_reporte_para_reenvio,
-                      wf._tecnicos)
+                      wf._ultimo_id_firmado, wf.ow, oa._datos_reporte_para_reenvio)
         wf._cfg_get = lambda clave: self.cfg.get(clave)
         wf._cfg_set = self._cfg_set
         wf._reportes_firmados_desde = lambda cursor, limite=wf.LOTE: [
@@ -71,12 +70,16 @@ class WorkerFirmados(unittest.TestCase):
         wf._ultimo_id_firmado = lambda: self.ultimo
         wf.ow = self.cliente
         oa._datos_reporte_para_reenvio = self._datos
-        wf._tecnicos = lambda id_reporte: []
+        self._orig_tecnicos = getattr(wf, '_tecnicos', None)
+        if self._orig_tecnicos is not None:
+            wf._tecnicos = lambda id_reporte: [
+                {'Nombre': 'Daniel Perez', 'Telefono': '528111111111'}]
 
     def tearDown(self):
         (wf._cfg_get, wf._cfg_set, wf._reportes_firmados_desde,
-         wf._ultimo_id_firmado, wf.ow, oa._datos_reporte_para_reenvio,
-         wf._tecnicos) = self._orig
+         wf._ultimo_id_firmado, wf.ow, oa._datos_reporte_para_reenvio) = self._orig
+        if self._orig_tecnicos is not None:
+            wf._tecnicos = self._orig_tecnicos
 
     def _cfg_set(self, clave, valor):
         self.cursor_guardado.append((clave, valor))
@@ -106,28 +109,15 @@ class WorkerFirmados(unittest.TestCase):
             self.assertEqual(envio['chat'], GRUPO)
             self.assertTrue(envio['chat'].endswith('@g.us'))
 
-    def test_avisa_al_tecnico_con_enlace_y_sin_pdf(self):
-        wf._tecnicos = lambda id_reporte: [
-            {'Nombre': 'Daniel Perez', 'Telefono': '528111111111'}]
+    def test_un_reporte_solo_manda_un_mensaje_al_grupo(self):
         wf.procesar_ciclo()
-        personales = [t for t in self.cliente.textos
-                      if t['chat'] == '528111111111@c.us']
-        self.assertEqual(len(personales), 2)
-        self.assertIn('RS-00011', personales[0]['texto'])
-        self.assertIn('Ingeniero Daniel', personales[0]['texto'])
-        self.assertIn('https://field.ecc-sa.com.mx/reportes/11',
-                      personales[0]['texto'])
-        self.assertEqual(len(self.cliente.documentos), 2)
-
-    def test_aviso_al_tecnico_se_apaga(self):
-        wf._tecnicos = lambda id_reporte: [
-            {'Nombre': 'Daniel Perez', 'Telefono': '528111111111'}]
-        wf.AVISO_TECNICOS = False
-        try:
-            wf.procesar_ciclo()
-        finally:
-            wf.AVISO_TECNICOS = True
         self.assertEqual(self.cliente.textos, [])
+        self.assertEqual(len(self.cliente.documentos), 2)
+        self.assertTrue(all(envio['chat'] == GRUPO
+                            for envio in self.cliente.documentos))
+        self.assertFalse(hasattr(wf, 'AVISO_TECNICOS'))
+        self.assertFalse(hasattr(wf, '_tecnicos'))
+        self.assertFalse(hasattr(wf, '_avisar_tecnicos'))
 
     # ── cursor ───────────────────────────────────────────────────────────────
     def test_cursor_avanza_solo_con_envio_bueno(self):

@@ -15,6 +15,19 @@ una ni la otra.
 import unittest
 
 import openwa_alerts as oa
+import notif_messages as nm
+
+_NM_DB_ORIGINAL = nm.db
+
+
+def setUpModule():
+    # `notif_messages` consulta la BD real para auto/usuario. En estas pruebas
+    # no hay SQL Server: el doble sin `get_connection` hace que falle al instante.
+    nm.db = type("DbSinConexion", (), {})()
+
+
+def tearDownModule():
+    nm.db = _NM_DB_ORIGINAL
 
 
 EVENTO = {
@@ -33,6 +46,7 @@ class DbFalso:
         self.evento = evento
         self.reporte = reporte
         self.encolados = []
+        self.claves = set()
 
     def get_openwa_evento(self, id_evento):
         ev = self.evento
@@ -41,9 +55,15 @@ class DbFalso:
         return ev
 
     def queue_openwa_alerta(self, id_evento, chat, texto, adjunto=None,
-                            nombre=None, tipo=None):
+                            nombre=None, tipo=None, clave=None, ventana=None):
+        if clave:
+            marca = (chat, clave, ventana or 'EVENTO')
+            if marca in self.claves:
+                return False
+            self.claves.add(marca)
         self.encolados.append({'evento': id_evento, 'chat': chat, 'texto': texto,
-                               'adjunto': adjunto, 'nombre': nombre, 'tipo': tipo})
+                               'adjunto': adjunto, 'nombre': nombre, 'tipo': tipo,
+                               'clave': clave})
         return True
 
     def get_service_report_by_id(self, id_reporte):
@@ -119,6 +139,25 @@ class Encolar(unittest.TestCase):
             self.assertEqual(oa.alertar_kilometros(7, 1, 3), 0)
         finally:
             oa.db = None
+
+
+    def test_el_mismo_saldo_bajo_no_se_repite_por_clave_de_negocio(self):
+        evento = dict(EVENTO, IdEvento='GOVALE_SALDO_BAJO',
+                      PlantillaMensaje='Saldo {Saldo} {Estado}')
+        db = DbFalso(evento)
+        _con(oa, db)
+        try:
+            primero = oa.alertar_saldo_govale(1500, '28/09/2026 09:10',
+                                              solo_si_bajo=True)
+            segundo = oa.alertar_saldo_govale(1500, '28/09/2026 09:10',
+                                              solo_si_bajo=True)
+        finally:
+            oa.db = None
+        self.assertEqual(primero, 2)
+        self.assertEqual(segundo, 0)
+        self.assertEqual(len(db.encolados), 2)
+        self.assertTrue(all(e['clave'] == 'GOVALE_SALDO_BAJO'
+                            for e in db.encolados))
 
 
 class Adjuntos(unittest.TestCase):

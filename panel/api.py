@@ -113,7 +113,10 @@ def _atender_api(handler, metodo, path):
 
     cuerpo = handler._read_json() if metodo == "POST" else {}
 
-    if metodo == "POST" and not _csrf_ok(handler):
+    # Reportes IT: el front (Admon/Field) manda JSON sin cookie de sesión del
+    # panel ni CSRF. Se autentica por el email del body, no por cookie.
+    _saltar_csrf = (path == "/api/panel/reportes")
+    if metodo == "POST" and not _saltar_csrf and not _csrf_ok(handler):
         _responder(handler, 403, {
             "error": "Token de seguridad inválido o caducado. Recarga la "
                      "página e intenta de nuevo."})

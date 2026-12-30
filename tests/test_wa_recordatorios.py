@@ -52,6 +52,7 @@ class BaseFalsa:
         self.vales = []        # (Id, IdSolicitante, MontoUnit, FechaSolicitud, Estatus)
         self.tickets = set()   # IdSolicitudVale con comprobante
         self.reportes = []     # (IdUsuario, Fecha, Eliminado)
+        self.guardias = []     # (Id, Ini, Fin, IdUsuario, Tipo, Notas, Nombre, Tel)
         self.config = {}       # Clave -> Valor
         self.recordatorios = []  # dict(tipo, clave, uid, dia, enviado, ok)
         self.sqls = []
@@ -125,6 +126,9 @@ class CursorFalso:
                           for uid, (nombre, telefono, activo) in sorted(b.usuarios.items())
                           if activo and telefono]
 
+        elif "FROM HUB_GUARDIAS" in q:
+            self.todas = list(b.guardias)
+
         elif "FROM REPORTESSERVICIO R" in q:
             if "FIRMACONFORMIDAD" in q:
                 self.todas = []
@@ -167,6 +171,11 @@ class CursorFalso:
             self.una = (sum(1 for r in b.recordatorios
                             if r["tipo"] == tipo and r["clave"] == clave
                             and r["uid"] == uid and r["ok"]),)
+
+        elif "SELECT CLAVE FROM HUB_WARECORDATORIOS" in q:
+            # Reportes ya recordados (one-shot): devuelve las claves con Ok=1.
+            self.todas = [(r["clave"],) for r in b.recordatorios
+                          if r["tipo"] == p[0] and r["ok"]]
 
         else:
             tipo, clave, uid, dia = p
@@ -450,35 +459,20 @@ class Vales(unittest.TestCase):
 
 
 class Resumen(unittest.TestCase):
-    def _base(self):
+    def test_lunes_no_manda_un_resumen_aparte(self):
         base = _base_con_hector()
-        # Sin esto `_respuesta_km` usaría el mes real, que puede no ser el de
-        # la prueba; con el parche, el "mes" es el de `ahora`.
-        import wa_consultas
-        self._original = wa_consultas.now_mx
-        wa_consultas.now_mx = lambda: LUNES
-        return base
-
-    def tearDown(self):
-        original = getattr(self, "_original", None)
-        if original is not None:
-            import wa_consultas
-            wa_consultas.now_mx = original
-
-    def test_lunes_con_datos_manda_resumen(self):
-        base = self._base()
-        base.vales = [(12, HECTOR, 500, LUNES - timedelta(hours=10), "GENERADO")]
+        base.vales = [(12, HECTOR, 500, LUNES - timedelta(days=3), "GENERADO")]
         envios = Envios()
 
         _, enviados = wr.ciclo(ahora=LUNES, conn=base, enviar=envios)
 
         self.assertEqual(enviados, 1)
         texto = envios.llamadas[0][1]
-        self.assertIn("resumen de la semana", texto)
-        self.assertIn("Vales pendientes de comprobante: 1", texto)
+        self.assertNotIn("resumen de la semana", texto)
+        self.assertIn("vale #12", texto)
 
     def test_lunes_sin_datos_no_manda_nada(self):
-        base = self._base()
+        base = _base_con_hector()
         envios = Envios()
 
         _, enviados = wr.ciclo(ahora=LUNES, conn=base, enviar=envios)
@@ -486,10 +480,20 @@ class Resumen(unittest.TestCase):
         self.assertEqual(enviados, 0)
         self.assertEqual(envios.llamadas, [])
 
-    def test_resumen_solo_el_lunes(self):
-        self.assertTrue(wr.es_resumen(LUNES))
-        self.assertFalse(wr.es_resumen(datetime(2026, 11, 30, 9, 31)))
-        self.assertFalse(wr.es_resumen(JUEVES))
+    def test_combina_pendientes_en_un_solo_mensaje(self):
+        base = _base_con_hector()
+        base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
+        base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO")]
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 1)
+        self.assertEqual(len(envios.llamadas), 1)
+        texto = envios.llamadas[0][1]
+        self.assertIn("Toyota Hilux", texto)
+        self.assertIn("vale #12", texto)
+        self.assertIn("Hola Héctor Peña", texto)
 
 
 class Dedupe(unittest.TestCase):
@@ -504,52 +508,47 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(segundo, 0)
         self.assertEqual(len(base.recordatorios), 1)
 
-    def test_km_si_avisa_la_semana_siguiente(self):
+    def test_km_no_se_repite_aunque_pase_la_semana_sin_lectura(self):
         base = _base_con_hector()
         base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
-        anterior = wr.desde_lunes(JUEVES - timedelta(days=7)).date().isoformat()
-        base.recordatorios.append({
-            "tipo": "KM", "clave": f"1:{anterior}", "uid": HECTOR,
-            "dia": (JUEVES - timedelta(days=7)).date(),
-            "enviado": JUEVES - timedelta(days=7), "ok": True, "detalle": "",
-        })
+        base.km = [(1, 1000, JUEVES - timedelta(days=5), HECTOR)]
+
+        _, primero = wr.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
+        _, siguiente = wr.ciclo(ahora=JUEVES + timedelta(days=7), conn=base,
+                                enviar=Envios())
+
+        self.assertEqual(primero, 1)
+        self.assertEqual(siguiente, 0)
+
+    def test_km_vuelve_a_avisar_si_hubo_lectura_nueva(self):
+        base = _base_con_hector()
+        base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
+        base.km = [(1, 1000, JUEVES - timedelta(days=5), HECTOR)]
+        wr.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
+
+        # Se registró lectura y luego pasa otra semana sin lectura.
+        base.km.append((1, 1200, JUEVES + timedelta(days=1), HECTOR))
+        _, enviados = wr.ciclo(ahora=JUEVES + timedelta(days=14),
+                               conn=base, enviar=Envios())
+
+        self.assertEqual(enviados, 1)
+
+    def test_tope_diario_es_un_solo_mensaje_por_usuario(self):
+        base = _base_con_hector()
+        base.autos = [(n, f"Auto {n}", f"P{n}", HECTOR) for n in range(1, 5)]
         envios = Envios()
 
         _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
 
         self.assertEqual(enviados, 1)
-
-    def test_km_no_se_repite_la_misma_semana(self):
-        base = _base_con_hector()
-        base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
-        actual = wr.desde_lunes(JUEVES).date().isoformat()
-        base.recordatorios.append({
-            "tipo": "KM", "clave": f"1:{actual}", "uid": HECTOR,
-            "dia": JUEVES.date(),
-            "enviado": JUEVES, "ok": True, "detalle": "",
-        })
-        envios = Envios()
-
-        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
-
-        self.assertEqual(enviados, 0)
-
-    def test_tope_diario_de_tres_por_usuario(self):
-        base = _base_con_hector()
-        base.autos = [(n, f"Auto {n}", f"P{n}", HECTOR) for n in range(1, 5)]
-        envios = Envios()
-
-        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
-
-        self.assertEqual(enviados, 3)
-        self.assertEqual(len(envios.llamadas), 3)
-        self.assertEqual(len(base.recordatorios), 3)
+        self.assertEqual(len(envios.llamadas), 1)
+        self.assertEqual(len(base.recordatorios), 4)
+        for n in range(1, 5):
+            self.assertIn(f"Auto {n}", envios.llamadas[0][1])
 
     def test_volt_no_gasta_el_tope_diario(self):
-        # La frase suelta de Volt viaja dentro de una respuesta normal: no es
-        # un recordatorio proactivo y no debe comerle cupo al tope de 3.
         base = _base_con_hector()
-        base.autos = [(n, f"Auto {n}", f"P{n}", HECTOR) for n in range(1, 5)]
+        base.autos = [(1, "Toyota Hilux", "ABC1234", HECTOR)]
         base.recordatorios = [
             {"tipo": "VOLT", "clave": "volt", "uid": HECTOR,
              "dia": JUEVES.date(), "enviado": JUEVES, "ok": True, "detalle": "x"}
@@ -559,7 +558,7 @@ class Dedupe(unittest.TestCase):
 
         _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
 
-        self.assertEqual(enviados, 3)
+        self.assertEqual(enviados, 1)
 
     def test_fallo_de_openwa_se_registra_y_no_se_reintenta(self):
         base = _base_con_hector()
@@ -576,6 +575,26 @@ class Dedupe(unittest.TestCase):
         # El siguiente ciclo del mismo día no vuelve a intentarlo.
         _, otra_vez = wr.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
         self.assertEqual(otra_vez, 0)
+
+
+class Guardias(unittest.TestCase):
+    def test_avisa_solo_al_ingeniero_y_no_al_grupo(self):
+        base = _base_con_hector()
+        base.config = {"whatsapp_grupo_servicios": "120363407857907731@g.us"}
+        manana = JUEVES.date() + timedelta(days=1)
+        base.guardias = [
+            (1, manana, manana + timedelta(days=1), HECTOR, "Finde", "",
+             "Héctor Peña", "5218123211516"),
+        ]
+        envios = Envios()
+
+        _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 1)
+        self.assertEqual(len(envios.llamadas), 1)
+        chat, texto = envios.llamadas[0]
+        self.assertEqual(chat, "5218123211516@c.us")
+        self.assertIn("empieza tu guardia", texto)
 
 
 class ValesIndividuales(unittest.TestCase):
@@ -597,7 +616,7 @@ class ValesIndividuales(unittest.TestCase):
         self.assertEqual(enviados, 1)
         self.assertNotIn(wr.ENLACE_VALES, envios.llamadas[0][1])
 
-    def test_con_la_bandera_uno_por_vale_con_folio_monto_fecha_y_enlace(self):
+    def test_con_la_bandera_un_solo_mensaje_con_folios_monto_fecha_y_enlace(self):
         base = self._base()
         base.vales = [(12, HECTOR, 500, JUEVES - timedelta(days=3), "GENERADO"),
                       (13, HECTOR, 750, JUEVES - timedelta(days=2), "GENERADO")]
@@ -605,15 +624,16 @@ class ValesIndividuales(unittest.TestCase):
 
         _, enviados = wr.ciclo(ahora=JUEVES, conn=base, enviar=envios)
 
-        self.assertEqual(enviados, 2)
-        textos = [texto for _chat, texto in envios.llamadas]
-        self.assertTrue(any("VL-00012" in t and "$500.00" in t
-                            and "23 nov 2026" in t for t in textos))
-        self.assertTrue(any("VL-00013" in t and "$750.00" in t
-                            for t in textos))
-        for texto in textos:
-            self.assertIn(wr.ENLACE_VALES, texto)
-            self.assertIn("sin comprobante", texto)
+        self.assertEqual(enviados, 1)
+        self.assertEqual(len(envios.llamadas), 1)
+        texto = envios.llamadas[0][1]
+        self.assertIn("VL-00012", texto)
+        self.assertIn("$500.00", texto)
+        self.assertIn("23 nov 2026", texto)
+        self.assertIn("VL-00013", texto)
+        self.assertIn("$750.00", texto)
+        self.assertIn(wr.ENLACE_VALES, texto)
+        self.assertIn("sin comprobante", texto)
 
     def test_un_aviso_por_vale_y_por_dia(self):
         base = self._base()

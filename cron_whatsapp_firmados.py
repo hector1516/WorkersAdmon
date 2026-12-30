@@ -20,7 +20,8 @@ Flujo de cada ciclo:
 Destino único: `HUB_Config.whatsapp_grupo_servicios`. Nada de teléfonos
 personales ni de otros chats: si esa clave no trae un `@g.us` válido, el ciclo
 no manda nada y lo dice (mandar el PDF de un cliente a un número equivocado no
-se puede deshacer).
+se puede deshacer). Un reporte firmado = un solo mensaje al grupo: sin aviso
+personal aparte a los técnicos (ellos están en el grupo).
 
 Variables de entorno:
   WA_FIRMADOS_CICLO_SEG   segundos entre ciclos (default 120)
@@ -45,13 +46,9 @@ CICLO_SEG = max(30, int(os.environ.get('WA_FIRMADOS_CICLO_SEG') or 120))
 LOTE = max(1, min(20, int(os.environ.get('WA_FIRMADOS_LOTE') or 5)))
 DRY_RUN = (os.environ.get('WA_FIRMADOS_DRY_RUN') or '').strip().lower() in (
     '1', 'true', 'si', 'sí', 'yes', 'on')
-# Aviso personal al técnico, sin PDF y con enlace a Field. Se apaga con 0.
-AVISO_TECNICOS = (os.environ.get('WA_FIRMADOS_AVISO_TECNICOS') or '1').strip().lower() not in (
-    '0', 'false', 'no', 'off')
 
 CLAVE_CURSOR = 'wa_firmados_ultimo_id'
 CLAVE_GRUPO = 'whatsapp_grupo_servicios'
-FIELD_URL = 'https://field.ecc-sa.com.mx'
 
 
 
@@ -180,86 +177,6 @@ def _mandar(fila, grupo):
     return ok, detalle, datos
 
 
-def _tecnicos(id_reporte):
-    """
-    Teléfonos con WhatsApp del creador y de los técnicos del reporte.
-
-    Los involucrados están en `ReportesServicioTecnicos`, la misma tabla que
-    usa Field para el push. Los reportes recientes no siempre la llenan, así
-    que también se resuelve el nombre de `ReportesServicio.Tecnico` contra
-    `HUB_Users`, igual que hace Field para avisar al creador.
-    """
-    vistos = {}
-    try:
-        with db.get_connection() as conn:
-            with conn.cursor(as_dict=True) as cur:
-                cur.execute("""
-                    SELECT DISTINCT u.Nombre, w.Telefono
-                    FROM ReportesServicioTecnicos rt
-                    JOIN HUB_UsuariosWhatsapp w
-                      ON w.IdUsuario = rt.IdUsuario AND w.Activo = 1
-                    JOIN HUB_Users u ON u.Id = rt.IdUsuario
-                    WHERE rt.IdReporte = %s
-                """, (int(id_reporte),))
-                for fila in cur.fetchall() or []:
-                    telefono = str(fila.get('Telefono') or '').strip()
-                    if telefono:
-                        vistos[telefono] = fila.get('Nombre')
-
-                cur.execute("""
-                    SELECT TOP 1 u.Nombre, w.Telefono
-                    FROM ReportesServicio r
-                    JOIN HUB_Users u
-                      ON LTRIM(RTRIM(u.Nombre)) = LTRIM(RTRIM(r.Tecnico))
-                     AND u.Activo = 1
-                    JOIN HUB_UsuariosWhatsapp w
-                      ON w.IdUsuario = u.Id AND w.Activo = 1
-                    WHERE r.IdReporte = %s
-                    ORDER BY u.Id
-                """, (int(id_reporte),))
-                fila = cur.fetchone()
-                if fila and str(fila.get('Telefono') or '').strip():
-                    vistos.setdefault(str(fila['Telefono']).strip(),
-                                      fila.get('Nombre'))
-    except Exception as e:
-        print(f"  [{WORKER}] no se pudieron leer los técnicos de {id_reporte}: {e}")
-    return [{'Nombre': nombre, 'Telefono': telefono}
-            for telefono, nombre in vistos.items()]
-
-
-def texto_tecnico(nombre, datos, id_reporte):
-    """Aviso personal, sin PDF: el reporte ya se fue al grupo."""
-    return '\n'.join([
-        f"Ingeniero {nombre}: el reporte {datos.get('Folio') or '—'} "
-        f"de {datos.get('Cliente') or '—'} ya quedó firmado.",
-        f"Ábrelo en Field: {FIELD_URL}/reportes/{int(id_reporte)}",
-    ])
-
-
-def _avisar_tecnicos(fila, datos):
-    """
-    Manda el enlace al reporte a cada técnico con WhatsApp registrado.
-
-    Es aviso personal, no la entrega del PDF: eso sigue siendo solo del grupo.
-    Un fallo aquí no detiene el ciclo ni repite el reporte al grupo.
-    """
-    if not AVISO_TECNICOS:
-        return 0
-    enviados = 0
-    for tecnico in _tecnicos(fila.get('IdReporte')):
-        telefono = ow.normalizar_chat_id(tecnico.get('Telefono'))
-        nombre = str(tecnico.get('Nombre') or '').split(' ')[0].strip()
-        if not telefono or not nombre:
-            continue
-        texto = texto_tecnico(nombre, datos, fila.get('IdReporte'))
-        ok, detalle = ow.enviar_texto(telefono, texto)
-        if ok:
-            enviados += 1
-        else:
-            print(f"  [{WORKER}] aviso a {nombre} falló: {detalle}")
-    return enviados
-
-
 def procesar_ciclo():
     """
     Una vuelta completa. Devuelve `(enviados, detalle)` para el heartbeat.
@@ -309,9 +226,7 @@ def procesar_ciclo():
             # ciclo repite este reporte. Se corta aquí para no encadenar envíos.
             return enviados, (f"{fila.get('Folio')} enviado pero el cursor no se "
                               f"guardó; se corta el ciclo para no duplicar")
-        # El enlace al técnico va después del cursor: si algo falla, no se
-        # duplica el aviso personal en el ciclo siguiente.
-        _avisar_tecnicos(fila, datos)
+        # Un solo aviso por reporte: el PDF al grupo. Sin mensaje personal.
         enviados += 1
         ultimo_id = id_reporte
         print(f"  [OK] {fila.get('Folio')} ({id_reporte}) -> {grupo}")

@@ -203,8 +203,19 @@ def dia(momento):
 
 
 class Entrada(unittest.TestCase):
-    def test_puntual(self):
+    def test_puntual_no_manda_por_defecto(self):
         base = base_con_hector()
+        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 2))]
+        envios = Envios()
+
+        _, enviados = wa.ciclo(ahora=JUEVES, conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
+        self.assertEqual(envios.llamadas, [])
+
+    def test_puntual_con_rutina_activa(self):
+        base = base_con_hector()
+        base.config["wa_asist_rutina"] = "1"
         base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 2))]
         envios = Envios()
 
@@ -256,8 +267,20 @@ class Entrada(unittest.TestCase):
         self.assertEqual(enviados, 1)
         self.assertIn("Tercera tarde de la semana", envios.llamadas[0][1])
 
-    def test_temprana(self):
+    def test_temprana_no_manda_por_defecto(self):
         base = base_con_hector()
+        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 8, 31))]
+        envios = Envios()
+
+        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 8, 35),
+                               conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
+        self.assertEqual(envios.llamadas, [])
+
+    def test_temprana_con_rutina_activa(self):
+        base = base_con_hector()
+        base.config["wa_asist_rutina"] = "1"
         base.escaneos = [(HECTOR, datetime(2026, 11, 26, 8, 31))]
         envios = Envios()
 
@@ -317,6 +340,7 @@ class Ausencia(unittest.TestCase):
 class Horario(unittest.TestCase):
     def test_administrativo_entra_a_las_8(self):
         base = base_con_hector()
+        base.config["wa_asist_rutina"] = "1"
         con_turno(base, HECTOR, ADMINISTRATIVO)
         base.escaneos = [(HECTOR, datetime(2026, 11, 26, 8, 10))]
         envios = Envios()
@@ -353,6 +377,7 @@ class Horario(unittest.TestCase):
 
     def test_sabado_solo_a_quien_trabaja(self):
         base = base_con_hector()
+        base.config["wa_asist_rutina"] = "1"
         con_turno(base, HECTOR, OPERATIVO, id_turno=2)
         con_turno(base, ANA, ADMINISTRATIVO, id_turno=1)
         base.usuarios = [(HECTOR, "Héctor Peña", "5218123211516", True, True),
@@ -454,8 +479,24 @@ class Tolerancia(unittest.TestCase):
 
 
 class Salida(unittest.TestCase):
-    def test_salida_normal(self):
+    def test_salida_normal_no_manda_por_defecto(self):
         base = base_con_hector()
+        aviso(base, "ENTRADA", HECTOR, dia(JUEVES))
+        base.escaneos = [
+            (HECTOR, datetime(2026, 11, 26, 9, 0)),
+            (HECTOR, datetime(2026, 11, 26, 18, 20)),
+        ]
+        envios = Envios()
+
+        _, enviados = wa.ciclo(ahora=datetime(2026, 11, 26, 18, 50),
+                               conn=base, enviar=envios)
+
+        self.assertEqual(enviados, 0)
+        self.assertEqual(envios.llamadas, [])
+
+    def test_salida_normal_con_rutina_activa(self):
+        base = base_con_hector()
+        base.config["wa_asist_rutina"] = "1"
         aviso(base, "ENTRADA", HECTOR, dia(JUEVES))
         base.escaneos = [
             (HECTOR, datetime(2026, 11, 26, 9, 0)),
@@ -541,8 +582,8 @@ class Limites(unittest.TestCase):
         for tipo in ("ENTRADA", "AUSENCIA", "AUSENCIA2"):
             aviso(base, tipo, HECTOR, dia(JUEVES))
         base.escaneos = [
-            (HECTOR, datetime(2026, 11, 26, 9, 0)),
-            (HECTOR, datetime(2026, 11, 26, 18, 20)),
+            (HECTOR, datetime(2026, 11, 26, 9, 30)),
+            (HECTOR, datetime(2026, 11, 26, 17, 0)),
         ]
         envios = Envios()
 
@@ -554,7 +595,7 @@ class Limites(unittest.TestCase):
 
     def test_dedupe_dos_ciclos_el_mismo_dia(self):
         base = base_con_hector()
-        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 2))]
+        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 30))]
 
         _, primero = wa.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
         _, segundo = wa.ciclo(ahora=JUEVES, conn=base, enviar=Envios())
@@ -565,7 +606,7 @@ class Limites(unittest.TestCase):
 
     def test_whatsapp_apagado_no_envia(self):
         base = base_con_hector()
-        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 2))]
+        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 30))]
         envios = Envios()
 
         with mock.patch.object(wa.canales, "activo", lambda canal: False):
@@ -588,7 +629,7 @@ class Limites(unittest.TestCase):
 
     def test_fallo_de_openwa_se_registra_y_no_se_reintenta(self):
         base = base_con_hector()
-        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 2))]
+        base.escaneos = [(HECTOR, datetime(2026, 11, 26, 9, 30))]
         falla = Envios(ok=False, detalle="HTTP 500: caido")
 
         _, enviados = wa.ciclo(ahora=JUEVES, conn=base, enviar=falla)
@@ -613,7 +654,7 @@ class Limites(unittest.TestCase):
 
 
 class Resumen(unittest.TestCase):
-    def test_viernes_con_datos(self):
+    def test_viernes_ya_no_manda_resumen(self):
         base = base_con_hector()
         base.escaneos = [
             (HECTOR, datetime(2026, 11, 23, 9, 15)),   # lunes, tarde
@@ -628,12 +669,8 @@ class Resumen(unittest.TestCase):
 
         _, enviados = wa.ciclo(ahora=VIERNES_RESUMEN, conn=base, enviar=envios)
 
-        self.assertEqual(enviados, 1)
-        texto = envios.llamadas[0][1]
-        self.assertIn("tu semana", texto)
-        self.assertIn("5 días presente", texto)
-        self.assertIn("1 llegada tarde", texto)
-        self.assertIn("Racha de 5 días", texto)
+        self.assertEqual(enviados, 0)
+        self.assertEqual(envios.llamadas, [])
 
     def test_viernes_sin_datos_no_manda_resumen(self):
         base = base_con_hector()

@@ -85,6 +85,11 @@ def cleanup(dias=30):
             print(f"  [LIMPIEZA] historial de mas de {dias} dias eliminado")
     except Exception as e:
         print(f"  [LIMPIEZA ERROR] {e}")
+    try:
+        if hasattr(db, "limpiar_wa_dedupe"):
+            db.limpiar_wa_dedupe(90)
+    except Exception as e:
+        print(f"  [LIMPIEZA DEDUPE ERROR] {e}")
 
 
 def main():

@@ -141,7 +141,7 @@ class BotWa(unittest.TestCase):
         r = self.responder("menú", telefono=REGISTRADO)
         self.assertIn("1. Pedir vale", r)
         self.assertIn("3. Mis reportes", r)
-        self.assertIn("9. Oficina", r)
+        self.assertIn("8. Oficina", r)
 
     def test_numero_tarde_avisa_que_el_menu_caduco(self):
         original = wa_menu.VIGENCIA_SEG
@@ -159,6 +159,13 @@ class BotWa(unittest.TestCase):
         r = self.responder("5", telefono=REGISTRADO)
         self.assertIn("Remisiones", r)
         self.assertIn("nueva remisión", r)
+
+    def test_opcion_9_usa_el_flujo_nuevo_de_galeria(self):
+        self.responder("menú", telefono=REGISTRADO)
+        r = self.responder("9", telefono=REGISTRADO)
+        self.assertIn("menu fotos", r.lower())
+        self.assertIn("subir", r.lower())
+        self.assertNotIn("envía \"subir\" o \"10\"", r)
 
     def test_numero_del_menu_publico_contesta_horario(self):
         self.responder("menú")

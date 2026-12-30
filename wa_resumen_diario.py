@@ -1,15 +1,30 @@
 """
-Resumen diario por WhatsApp
-===========================
+Resumen diario por WhatsApp — RETIRADO
+======================================
+
+El envío del resumen diario se quitó a petición del usuario (2026-12-29). El
+worker se conserva sólo como proceso latiendo sin mandar nada, para que el
+supervisor y los heartbeats sigan funcionando sin errores.
+
+El resto de funciones queda como referencia histórica; `ciclo()` ya no envía.
+
+Documentación anterior:
 
 Cada día, a la hora configurada, manda **un** mensaje corto con lo que pasó y
 lo que quedó pendiente:
 
+  - saldo del monedero GoVale;
   - vales solicitados, generados y pendientes de comprobante;
   - tickets OxxoGas sin vale;
   - reportes de servicio sin firmar;
   - kilómetros de la semana sin registrar;
-  - llegadas tarde de hoy.
+  - llegadas tarde de hoy;
+  - cotizaciones listas para facturar;
+  - guardias del día siguiente.
+
+Es el **único resumen diario**: los avisos no urgentes (cotizaciones, saldo
+diario, pendientes) viven aquí; los demás workers solo mandan excepciones o
+eventos con su propia clave de dedupe.
 
 Reglas:
 
@@ -64,15 +79,19 @@ CLAVES_CONFIG = (
     "wa_resumen_hora",
     "wa_resumen_telefonos",
     "wa_resumen_ultimo",
+    "govale_saldo",
+    "govale_saldo_fecha",
+    "govale_umbral",
 )
 
-DEFAULTS = {"activo": True, "hora": HORA_DEFECTO, "telefonos": ""}
+DEFAULTS = {"activo": True, "hora": HORA_DEFECTO, "telefonos": "",
+            "saldo": 0.0, "umbral": 2000.0}
 
 # ── SQL (todo con %s: pymssql/DB-Lib no soporta `?`) ─────────────────────────
 
 SQL_CONFIG = (
     "SELECT Clave, CAST(Valor AS VARCHAR(200)) FROM HUB_Config "
-    "WHERE Clave IN (%s, %s, %s, %s)"
+    "WHERE Clave IN (" + ", ".join(["%s"] * len(CLAVES_CONFIG)) + ")"
 )
 
 SQL_VALES_HOY = (
@@ -109,6 +128,22 @@ SQL_KM_SIN_REGISTRAR = (
 SQL_LLEGADAS_TARDE = (
     "SELECT COUNT(*) FROM HUB_AsistenciaDiaria "
     "WHERE Fecha = %s AND ISNULL(EntradaTardia, 0) = 1"
+)
+
+SQL_COTIZACIONES = (
+    "SELECT TOP 10 i.Folio, c.Cliente, i.Autor "
+    "FROM IndiceMateriales i "
+    "LEFT JOIN Clientes c ON c.IdCliente = i.IdCliente "
+    "WHERE i.Color = 1 "
+    "ORDER BY i.Fecha ASC, i.Folio ASC"
+)
+
+SQL_GUARDIAS = (
+    "SELECT TOP 10 g.Id, u.Nombre, g.FechaInicio, g.FechaFin "
+    "FROM HUB_Guardias g "
+    "JOIN HUB_Users u ON u.Id = g.IdUsuario "
+    "WHERE CAST(g.FechaInicio AS DATE) = %s "
+    "ORDER BY g.FechaInicio ASC, g.Id ASC"
 )
 
 SQL_MERGE_ULTIMO = (
@@ -159,6 +194,14 @@ def _entero(valor):
         return 0
 
 
+def _num(valor, defecto):
+    try:
+        texto = str(valor).strip()
+        return float(texto) if texto else float(defecto)
+    except (TypeError, ValueError):
+        return float(defecto)
+
+
 def _flag(valor, defecto):
     if valor is None:
         return defecto
@@ -182,6 +225,13 @@ def _plural(total, singular, plural):
     return f"{total} {singular if total == 1 else plural}"
 
 
+def _dinero(valor):
+    try:
+        return f"${float(valor or 0):,.2f}"
+    except (TypeError, ValueError):
+        return "$0.00"
+
+
 # ── Configuración ────────────────────────────────────────────────────────────
 
 def leer_config(conn):
@@ -198,6 +248,9 @@ def leer_config(conn):
         "hora": valores.get("wa_resumen_hora") or DEFAULTS["hora"],
         "telefonos": valores.get("wa_resumen_telefonos") or DEFAULTS["telefonos"],
         "ultimo": valores.get("wa_resumen_ultimo") or "",
+        "saldo": _num(valores.get("govale_saldo"), DEFAULTS["saldo"]),
+        "saldo_fecha": valores.get("govale_saldo_fecha") or "sin revisar",
+        "umbral": _num(valores.get("govale_umbral"), DEFAULTS["umbral"]),
     }
 
 
@@ -212,15 +265,19 @@ def telefonos(cfg):
 
 # ── Datos ────────────────────────────────────────────────────────────────────
 
-def datos(conn, ahora):
+def datos(conn, ahora, cfg=None):
     """Conteos del resumen. Cada bloque falla por separado."""
     manana = datetime(ahora.year, ahora.month, ahora.day) + timedelta(days=1)
     desde = datetime(ahora.year, ahora.month, ahora.day)
     lunes = desde - timedelta(days=desde.weekday())
+    cfg = cfg or leer_config(conn)
 
     salida = {"vales": 0, "generados": 0, "aprobados": 0,
               "vales_pendientes": 0, "tickets": 0, "reportes": 0,
-              "km": 0, "tarde": 0}
+              "km": 0, "tarde": 0, "saldo": cfg.get("saldo", 0.0),
+              "saldo_fecha": cfg.get("saldo_fecha") or "sin revisar",
+              "umbral": cfg.get("umbral", 2000.0),
+              "cotizaciones": [], "guardias": []}
 
     bloques = (
         ("vales", SQL_VALES_HOY, (desde, manana)),
@@ -244,6 +301,15 @@ def datos(conn, ahora):
             salida["aprobados"] = _entero(fila[2])
         else:
             salida[nombre] = _entero(fila[0])
+
+    try:
+        salida["cotizaciones"] = _filas(conn, SQL_COTIZACIONES, ()) or []
+    except Exception as exc:
+        _log(f"cotizaciones: {exc}")
+    try:
+        salida["guardias"] = _filas(conn, SQL_GUARDIAS, (manana.date(),)) or []
+    except Exception as exc:
+        _log(f"guardias: {exc}")
     return salida
 
 
@@ -252,6 +318,8 @@ def texto(datos_resumen, ahora):
     d = datos_resumen
     lineas = [
         f"Resumen del {ahora.day} {MESES[ahora.month - 1]} {ahora.year}",
+        f"- Saldo GoVale: {_dinero(d.get('saldo'))} "
+        f"(revisado {d.get('saldo_fecha') or 'sin revisar'})",
         f"- Vales: {_plural(d['vales'], 'solicitado', 'solicitados')}, "
         f"{_plural(d['generados'], 'generado', 'generados')}, "
         f"{d['vales_pendientes']} pendientes de comprobante",
@@ -259,6 +327,29 @@ def texto(datos_resumen, ahora):
         f"- Reportes sin firmar: {d['reportes']}",
         f"- Kilómetros de la semana sin registrar: {d['km']}",
         f"- Llegadas tarde: {d['tarde']}",
+    ]
+    cotizaciones = list(d.get("cotizaciones") or [])
+    lineas.append(f"- Cotizaciones listas para facturar: {len(cotizaciones)}")
+    for fila in cotizaciones[:5]:
+        folio, cliente, autor = (list(fila) + ["", "", ""])[:3]
+        detalle = " · ".join(str(p) for p in (folio, cliente, autor) if p)
+        if detalle:
+            lineas.append(f"  - {detalle}")
+
+    guardias = list(d.get("guardias") or [])
+    if guardias:
+        nombres = []
+        for fila in guardias[:5]:
+            datos_g = list(fila) + ["", "", "", ""]
+            nombre, ini, fin = datos_g[1], datos_g[2], datos_g[3]
+            etiqueta = str(nombre or "Ingeniero").strip()
+            fechas = " a ".join(str(p)[:10] for p in (ini, fin) if p)
+            nombres.append(f"{etiqueta} ({fechas})" if fechas else etiqueta)
+        lineas.append("- Guardias mañana: " + "; ".join(nombres))
+    else:
+        lineas.append("- Guardias mañana: ninguna")
+
+    lineas += [
         "",
         f"Vales: {wa_links.vale()}",
         f"Reportes: {wa_links.reporte('')}",
@@ -298,10 +389,12 @@ def _enviar_seguro(enviar, chat, texto_mensaje):
 
 
 def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
-    """
-    Un turno. Devuelve `(detalle, enviados)` para el log y el heartbeat.
-    No lanza por un fallo de OpenWA ni de una consulta.
-    """
+    """Resumen diario de WhatsApp retirado: no envía nada."""
+    return "resumen deshabilitado", 0
+
+
+def _ciclo_retirado(ahora=None, conn=None, enviar=None, cfg=None):
+    """Implementación anterior, conservada sólo como referencia."""
     ahora = ahora or now_mx()
 
     propio = conn is None
@@ -336,7 +429,7 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
         except Exception:
             pass        # si no se puede saber, se intenta (mismo criterio que canales)
 
-        texto_mensaje = texto(datos(conn, ahora), ahora)
+        texto_mensaje = texto(datos(conn, ahora, cfg), ahora)
 
         enviados, fallos = 0, []
         for chat in destinos:

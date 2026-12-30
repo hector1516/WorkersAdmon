@@ -68,7 +68,7 @@ def _notify_hub(entity: str, user_name: str, folio: str = None, tg: dict = None)
     # en el panel no se puede resolver.
     try:
         if tg:
-            from openwa_alerts import (alertar_kilometros, alerting_reporte_firmado,
+            from openwa_alerts import (alertar_kilometros,
                                        alerting_ticket_oxxogas)
             kind = tg.get("kind")
             if kind == "km":
@@ -80,8 +80,8 @@ def _notify_hub(entity: str, user_name: str, folio: str = None, tg: dict = None)
                     id_cliente=tg.get("id_cliente"), id_usuario=tg.get("id_usuario"),
                     descripcion=tg.get("desc", ""), foto_bytes=tg.get("foto_bytes"),
                     usuario_actual=user_name)
-            elif kind == "firma":
-                alertar_reporte_firmado(tg.get("id_reporte"), usuario_firma=user_name)
+            # La firma no se manda aqui: el grupo Servicios la recibe una sola
+            # vez por `cron_whatsapp_firmados`.
     except Exception:
         pass
 

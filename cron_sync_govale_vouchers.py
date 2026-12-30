@@ -453,16 +453,9 @@ def notificar_saldo_diario():
             print(f"[govale_sync] Error Telegram: {e}")
             enviados = 0
 
-        # WhatsApp: el aviso diario y, aparte, el de umbral (que es el que hace
-        # que alguien refactorie). Son dos eventos porque el diario se lee de
-        # arriba y el otro no.
-        try:
-            from openwa_alerts import alertar_saldo_govale
-            wa = alertar_saldo_govale(saldo, saldo_fecha, umbral,
-                                      incluir_bajo=False)
-            print(f"[govale_sync] WhatsApp encolado: {wa}")
-        except Exception as e:
-            print(f"[govale_sync] Error WhatsApp: {e}")
+        # WhatsApp ya no manda un aviso diario aparte: el saldo va como línea
+        # del resumen diario (18:30). El aviso de umbral sigue en
+        # `avisar_saldo_bajo`, máximo una vez al día.
 
         # Log en HUB_Notificaciones (compat)
         db.log_notification(titulo, mensaje, 'Sistema (9AM)', enviados or 0, 0)
@@ -573,7 +566,11 @@ def avisar_saldo_bajo(saldo=None, ahora=None):
         return 0
 
     ya_bajo = (db.get_govale_config('govale_aviso_saldo_estado') or '') == 'BAJO'
-    cruce = not ya_bajo
+    # Un solo aviso por episodio de saldo bajo: no repite aunque entren más
+    # transacciones. Hasta que el saldo vuelva al umbral (recarga) se calla.
+    if ya_bajo:
+        return 0
+
     marca = _marca_transacciones()
     avisada = (db.get_govale_config('govale_aviso_saldo_ticket') or '').strip()
     nueva_transaccion = bool(marca) and marca != avisada
@@ -582,16 +579,6 @@ def avisar_saldo_bajo(saldo=None, ahora=None):
         # Solo avisa cuando se consumió un vale: un cruce de umbral sin
         # transacción no manda nada.
         return 0
-
-    # Una vez al día, pase lo que pase. Antes el tope era de 30 minutos y con
-    # vales seguidos llegaban varios avisos iguales el mismo día.
-    fecha_aviso = (db.get_govale_config('govale_aviso_saldo_fecha') or '').strip()
-    if fecha_aviso:
-        try:
-            if datetime.strptime(fecha_aviso, '%Y-%m-%d %H:%M:%S').date() == ahora.date():
-                return 0
-        except ValueError:
-            pass
 
     saldo_fecha = db.get_govale_config('govale_saldo_fecha') or 'sin revisar'
     # Sin ningún canal prendido no se marca nada: el aviso sigue pendiente.

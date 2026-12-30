@@ -98,10 +98,40 @@ MAX_RESPUESTA = 800
 RANGO_KM = (1000, 2000000)
 
 # Horario de atencion (hora de Monterrey, UTC-6 todo el ano).
-HORARIO_TEXTO = ("lunes a viernes de 09:00 a 18:30 y sabados de 09:30 a 13:30")
-HORARIO_LV = (9 * 60, 18 * 60 + 30)          # 09:00 - 18:30
-HORARIO_SAB = (9 * 60 + 30, 13 * 60 + 30)    # 09:30 - 13:30
+# Transición al nuevo horario: a partir del 1 de enero de 2027.
+CAMBIO_HORARIO = date(2027, 1, 1)
 
+def _es_horario_nuevo(ahora=None):
+    """¿Ya rige el nuevo horario (08:30-18:30 L-V, fines de semana descanso)?"""
+    from datetime import date as _date
+    momento = ahora if ahora is not None else now_mx()
+    if isinstance(momento, datetime) and getattr(momento, "tzinfo", None) is not None:
+        from tz_mx import to_mx
+        momento = to_mx(momento)
+    fecha = momento.date() if hasattr(momento, "date") else momento
+    if isinstance(fecha, datetime):
+        fecha = fecha.date()
+    return fecha >= CAMBIO_HORARIO
+
+def _horario_lv(ahora=None):
+    if _es_horario_nuevo(ahora):
+        return (8 * 60 + 30, 18 * 60 + 30)   # 08:30 - 18:30
+    return (9 * 60, 18 * 60 + 30)            # 09:00 - 18:30
+
+def _horario_sab(ahora=None):
+    if _es_horario_nuevo(ahora):
+        return None                            # sábado: descanso
+    return (9 * 60 + 30, 13 * 60 + 30)       # 09:30 - 13:30
+
+def _horario_texto(ahora=None):
+    if _es_horario_nuevo(ahora):
+        return "lunes a viernes de 08:30 a 18:30 (sabados y domingos descanso)"
+    return "lunes a viernes de 09:00 a 18:30 y sabados de 09:30 a 13:30"
+
+# Compatibilidad: constantes con el valor del día actual.
+HORARIO_TEXTO = _horario_texto()
+HORARIO_LV = _horario_lv()
+HORARIO_SAB = _horario_sab()
 # Claves de HUB_Config que forman la base de conocimiento.
 CLAVES_CONFIG = {
     "empresa_telefono": "colab_empresa_telefono",
@@ -262,11 +292,13 @@ MENSAJE_VALES_AJENOS = ("No puedo compartir los vales de otra persona. Si es "
 
 MENU = (
     "Puedo ayudarte con:\n"
-    "1. Horario\n"
-    "2. Dirección y mapa\n"
-    "3. Teléfonos del equipo\n"
-    "4. Servicios\n"
-    "5. Hablar con alguien\n"
+    "\n"
+    "🕐 1. Horario\n"
+    "📍 2. Dirección y mapa\n"
+    "📞 3. Teléfonos del equipo\n"
+    "🛠️ 4. Servicios\n"
+    "💬 5. Hablar con alguien\n"
+    "\n"
     "Responde con el número de la opción."
 )
 
@@ -278,15 +310,26 @@ MENU_CORTO = ("Puedo ayudarte con horario, dirección y mapa, teléfonos del "
 # Menú completo para personal registrado: todo lo que puede hacer con su cuenta.
 MENU_INTERNO = (
     "Esto puedo hacer con tu cuenta:\n"
-    "1. Pedir vale\n"
-    "2. Mis tickets\n"
-    "3. Mis reportes\n"
-    "4. Mis kilómetros\n"
-    "5. Remisiones\n"
-    "6. Justificar asistencia\n"
-    "7. Qué me falta hoy\n"
-    "8. Archivos y correos\n"
-    "9. Oficina y empresa\n"
+    "\n"
+    "📋 Vales y Tickets\n"
+    "  1. Pedir vale\n"
+    "  2. Mis tickets\n"
+    "\n"
+    "📄 Reportes\n"
+    "  3. Mis reportes\n"
+    "  4. Remisiones\n"
+    "\n"
+    "🚗 Kilómetros y Asistencia\n"
+    "  5. Mis kilómetros\n"
+    "  6. Qué me falta hoy\n"
+    "\n"
+    "📁 Archivos\n"
+    "  7. Archivos y correos\n"
+    "\n"
+    "🏢 Oficina\n"
+    "  8. Oficina y empresa\n"
+    "  9. Galería de fotos\n"
+    "\n"
     "Responde con el número."
 )
 
@@ -296,8 +339,9 @@ MENU_ACCIONES = {
     2: "mis tickets",
     3: "mis reportes",
     4: "mis kilómetros del mes",
-    7: "qué me falta hoy",
-    9: "quién está en la oficina",
+    6: "qué me falta hoy",
+    8: "quién está en la oficina",
+    9: None,  # galería: manejo especial
 }
 
 # Detalle de cada opción del menú interno.
@@ -326,23 +370,24 @@ MENU_DETALLE = {
         "- «remisión RM-CM01318-01»\n"
         "- «nueva remisión de la cotización CM01318»\n"
         "https://field.ecc-sa.com.mx/remisiones"),
-    6: ("Asistencia:\n"
-        "- «justificar falta de ayer por consulta médica»\n"
-        "- «justificar retardo de hoy por tráfico»\n"
-        "Queda pendiente de aprobación; no cambia la asistencia."),
-    7: ("Pendientes:\n"
+    6: ("Pendientes:\n"
         "- «qué me falta hoy»\n"
         "Vales, kilómetros, reportes, tickets y cotizaciones."),
-    8: ("Archivos y correos:\n"
+    7: ("Archivos y correos:\n"
         "- «busca el manual del PLC»\n"
         "- «busca correos de Fersinsa»\n"
         "- «notifícame el próximo correo de sales@hunsn.com»\n"
         "- «notifícame los correos de sales@hunsn.com por 7 días»\n"
         "- «mis reglas de correo» o «cancela la regla de sales@hunsn.com»"),
-    9: ("Oficina y empresa:\n"
+    8: ("Oficina y empresa:\n"
         "- «quién está en la oficina»\n"
         "- «horario», «dirección», «teléfonos», «servicios»\n"
         "- «a quién le hablo por facturas»"),
+    9: ("Galería de fotos:\n"
+        "- Escribe «menu fotos» para abrir el menú de la galería.\n"
+        "- Desde ahí elige *subir*: el bot pregunta qué es cada foto.\n"
+        "- Para ver álbumes: escribe «albumes».\n"
+        "https://photos.ecc-sa.com.mx"),
 }
 
 FRASES_MENU = ("menu de", "menu completo", "que puedes hacer",
@@ -837,22 +882,26 @@ def _respuesta_vales_ajenos(persona, otro, kb, conn=None):
 # ─── Datos publicos ──────────────────────────────────────────────────────────
 
 def _esta_abierto(ahora=None):
-    """L-V 09:00-18:30, sabado 09:30-13:30, domingo cerrado."""
+    """L-V 08:30-18:30 (a partir de 2027), antes 09:00-18:30, sabado descanso, domingo cerrado."""
     momento = ahora or now_mx()
     if isinstance(momento, datetime) and momento.tzinfo is not None:
         from tz_mx import to_mx
         momento = to_mx(momento)
     minuto = momento.hour * 60 + momento.minute
     if momento.weekday() <= 4:            # lunes a viernes
-        return HORARIO_LV[0] <= minuto <= HORARIO_LV[1]
+        lv = _horario_lv(momento)
+        return lv[0] <= minuto <= lv[1]
     if momento.weekday() == 5:            # sabado
-        return HORARIO_SAB[0] <= minuto <= HORARIO_SAB[1]
+        sab = _horario_sab(momento)
+        if sab is None:
+            return False                  # sabado: descanso (a partir de 2027)
+        return sab[0] <= minuto <= sab[1]
     return False                          # domingo
 
 
 def _respuesta_horario(kb, ahora=None):
     estado = "abiertos" if _esta_abierto(ahora) else "cerrados"
-    horario = str(kb.get("horario_texto") or HORARIO_TEXTO).strip().rstrip(".")
+    horario = str(kb.get("_horario_texto(ahora)") or _horario_texto(ahora)).strip().rstrip(".")
     return f"Ahora estamos {estado}. Horario: {horario}."
 
 
@@ -2129,6 +2178,12 @@ def _responder_reglas(chat_id, telefono, texto, kb=None, ahora=None, conn=None):
             return ("Se me acabó la memoria del menú. Escribe «menú» otra vez "
                     "y seguimos.")
         if ambito == "interno" and persona:
+            if numero == 9:
+                return ("Galería de fotos (photo-gallery):\n\n"
+                        "Escribe «menu fotos» y elige *subir* para enviar fotos.\n"
+                        "El bot te pregunta qué es cada foto: reporte, vale o evidencia.\n"
+                        "Para ver álbumes: escribe «albumes».\n"
+                        "Ver galería: https://photos.ecc-sa.com.mx")
             frase = MENU_ACCIONES.get(numero)
             if frase:
                 return _responder_reglas(chat_id, telefono, frase, kb=kb,

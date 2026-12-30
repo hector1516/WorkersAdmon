@@ -16,6 +16,7 @@ La base se dobla en memoria: no se toca SQL Server.
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -260,6 +261,34 @@ class WebhookWa(unittest.TestCase):
         server.Handler.do_POST(yo)
         self.assertEqual(yo.code, 200)
         self.assertEqual(len(self.base.filas), 1)
+
+    # ── galería: el webhook no compite con el worker ─────────────────────────
+    def test_intento_de_galeria_no_llama_al_bot_general(self):
+        datos = wa_webhook._extraer(mensaje(body="Menú Fotos"))
+        with patch.object(wa_webhook, "_estado_conversacion", return_value="BOT"), \
+             patch("wa_limites.puede_responder", return_value=(True, "")), \
+             patch.object(wa_webhook, "_respuesta",
+                          return_value=("menú viejo", "bot")) as respuesta, \
+             patch("openwa_client.enviar_texto",
+                   return_value=(True, "ok")) as enviar:
+            self.assertTrue(wa_webhook._es_intento_galeria("Menú Fotos"))
+            wa_webhook._contestarbot(datos)
+
+        respuesta.assert_not_called()
+        enviar.assert_not_called()
+
+    def test_menu_general_si_llama_al_bot_general(self):
+        datos = wa_webhook._extraer(mensaje(body="Menú"))
+        with patch.object(wa_webhook, "_estado_conversacion", return_value="BOT"), \
+             patch("wa_limites.puede_responder", return_value=(True, "")), \
+             patch.object(wa_webhook, "_respuesta",
+                          return_value=("menú general", "bot")) as respuesta, \
+             patch("wa_envios.repetido", return_value=False), \
+             patch("openwa_client.enviar_texto", return_value=(True, "ok")):
+            self.assertFalse(wa_webhook._es_intento_galeria("Menú"))
+            wa_webhook._contestarbot(datos)
+
+        respuesta.assert_called_once()
 
 
 if __name__ == "__main__":

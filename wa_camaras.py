@@ -245,6 +245,8 @@ def procesar_comando_camara(texto):
     Parsea comandos de cámara/GIF.
     Devuelve (accion, area, params_dict) o None si no es comando de cámara.
     """
+    if not texto:
+        return None
     norm = texto.strip().lower()
     norm = norm.replace("í", "i").replace("é", "e").replace("á", "a").replace("ó", "o").replace("ú", "u")
 

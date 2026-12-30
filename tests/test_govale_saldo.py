@@ -154,7 +154,7 @@ class Dedupe(unittest.TestCase):
         self.assertEqual(n, 0)
         self.assertEqual(len(llamadas), 0)
 
-    def test_tope_diario_aunque_pase_media_hora(self):
+    def test_bajo_no_repite_hasta_que_se_recargue(self):
         db = self._db(govale_aviso_saldo_estado='BAJO',
                       govale_aviso_saldo_ticket='V9',
                       govale_aviso_saldo_fecha='2026-11-27 08:00:00')
@@ -163,9 +163,14 @@ class Dedupe(unittest.TestCase):
         with mock.patch.object(cg, 'db', db), \
                 mock.patch.object(cg, '_marca_transacciones', lambda: 'V10'), \
                 mock.patch.object(cg, '_enviar_aviso_saldo_bajo', enviar):
-            manana = cg.avisar_saldo_bajo(1999, ahora=AHORA + timedelta(days=1))
+            sigue_bajo = cg.avisar_saldo_bajo(1999, ahora=AHORA + timedelta(days=1))
+            # Se recarga: vuelve a estado OK.
+            recarga = cg.avisar_saldo_bajo(2500, ahora=AHORA + timedelta(days=1))
+            cae_otra_vez = cg.avisar_saldo_bajo(1999, ahora=AHORA + timedelta(days=1))
 
-        self.assertEqual(manana, 1)
+        self.assertEqual(sigue_bajo, 0)
+        self.assertEqual(recarga, 0)
+        self.assertEqual(cae_otra_vez, 1)
         self.assertEqual(len(llamadas), 1)
 
     def test_cruce_sin_transaccion_no_avisa(self):
@@ -197,6 +202,31 @@ class Canales(unittest.TestCase):
         self.assertEqual(n, 0)
         self.assertEqual(encolados, [])
         self.assertNotIn('govale_aviso_saldo_fecha', db.config)
+
+
+class DiarioWhatsApp(unittest.TestCase):
+    def test_el_diario_ya_no_manda_whatsapp(self):
+        import telegram_alerts
+        db = DbFalso({'govale_saldo': '9500',
+                      'govale_saldo_fecha': '27/11/2026 09:00'})
+        db.log_notification = lambda *a, **k: None
+        llamadas = []
+
+        class FechaFalsa(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 11, 27, 9, 30)
+
+        with mock.patch.object(cg, 'db', db), \
+                mock.patch('datetime.datetime', FechaFalsa), \
+                mock.patch.object(telegram_alerts, 'alertar_govale_saldo',
+                                  lambda *a, **k: 0), \
+                mock.patch.object(oa, 'alertar_saldo_govale',
+                                  lambda *a, **k: llamadas.append(a) or 1):
+            cg.notificar_saldo_diario()
+
+        self.assertEqual(llamadas, [])
+        self.assertEqual(db.config.get('govale_notif_fecha'), '2026-11-27')
 
 
 class Texto(unittest.TestCase):

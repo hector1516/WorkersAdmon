@@ -21,7 +21,7 @@ VIGENCIA_SEG = 600
 # Después de que vence, si la persona todavía contesta con un número, se le
 # avisa que el menú caducó. Pasada esta gracia, el número vuelve a su cauce.
 GRACIA_SEG = 3600
-MAX_INTERNO = 9
+MAX_INTERNO = 10
 MAX_PUBLICO = 5
 
 _lock = threading.Lock()

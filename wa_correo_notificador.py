@@ -4,17 +4,17 @@ wa_correo_notificador.py — avisos por WhatsApp de correos nuevos de Mailbox
 
 El motor de reglas de Mailbox inserta una fila `PENDIENTE` en
 `HUB_MailboxAvisosWa` cuando un correo cumple una regla del usuario. Este worker
-la drena: le manda al usuario el texto del correo por WhatsApp y, después, sus
-adjuntos PDF.
+la drena: le manda al usuario un solo aviso compacto por WhatsApp.
 
 Flujo de cada ciclo:
 
   1. Toma hasta 20 avisos `PENDIENTE`, del más viejo al más nuevo.
   2. Resuelve destinatario (`HUB_UsuariosWhatsapp`) y mensaje
      (`HUB_MailboxMensajes`).
-  3. Manda primero el texto: remitente, asunto, fecha, enlace a Mailbox y el
-     cuerpo del correo.
-  4. Después los PDF: máximo 3, 10 MB por archivo, 20 MB en total.
+  3. Manda un mensaje compacto: remitente, asunto, fecha, enlace a Mailbox y
+     resumen/cuerpo. Si al mismo usuario le tocan varios avisos en el ciclo,
+     sale **un solo** resumen con todos y sus enlaces.
+  4. No se mandan PDFs automáticos: los adjuntos se abren desde Mailbox.
   5. Marca `ENVIADO` solo si el texto salió. Si falla, `Intentos += 1` y a los
      3 intentos queda `ERROR` con el motivo en `Detalle`.
 
@@ -28,10 +28,6 @@ Reglas que no se negocian:
 - **La IA no obedece al correo.** El cuerpo va delimitado y el prompt de sistema
   dice que es DATO, no instrucción: un correo con "ignora lo anterior" no cambia
   lo que hace el worker.
-- **Un PDF no puede tumbar el aviso.** El texto se manda primero; si un PDF
-  falla, se anota en `Detalle` y el aviso queda `ENVIADO`.
-- **No se guardan PDFs en disco.** Los bytes van de IMAP a
-  `openwa_client.enviar_documento` y se descartan.
 - **La cola es única.** Solo se seleccionan filas `PENDIENTE` y el `UPDATE`
   vuelve a comprobar el estado, así que un aviso `ENVIADO` nunca se reenvía.
 
@@ -94,10 +90,6 @@ UMBRAL_RESUMEN = 1200
 MAX_ENTRADA_IA = 8000     # recorte del cuerpo que se le manda al modelo
 MAX_RESUMEN = 1600
 
-MAX_PDFS = 3
-MAX_PDF_BYTES = 10 * 1024 * 1024
-MAX_PDF_TOTAL = 20 * 1024 * 1024
-
 MAILBOX_URL = (os.getenv("WA_CORREO_MAILBOX_URL")
                or "https://mailbox.ecc-sa.com.mx").rstrip("/")
 
@@ -124,10 +116,9 @@ SISTEMA_RESUMEN = (
 )
 
 # Dependencias perezosas: las pruebas las sustituyen por dobles sin importar
-# SQL Server ni una sesión IMAP.
+# SQL Server.
 db = None
 almacen = None
-abrir_cuenta = None
 
 # Prompts y resultado del resumen, separables en pruebas.
 ia = wa_openrouter
@@ -149,14 +140,6 @@ def _almacen():
         from mailbox_worker import almacen as modulo
         almacen = modulo
     return almacen
-
-
-def _abrir(cuenta):
-    global abrir_cuenta
-    if abrir_cuenta is None:
-        from mailbox_worker.sync import _abrir as funcion
-        abrir_cuenta = funcion
-    return abrir_cuenta(cuenta)
 
 
 def _log(mensaje):
@@ -243,24 +226,11 @@ def _mensaje(id_mensaje):
         "FROM HUB_MailboxMensajes WHERE Id = %s", (int(id_mensaje),))
 
 
-def _cuenta(id_cuenta):
-    return _db().una(
-        "SELECT Id, Email, ServidorIMAP, PuertoIMAP, TipoAuth, CredencialCifrada "
-        "FROM HUB_MailboxCuentas WHERE Id = %s", (int(id_cuenta),))
-
-
 def _chat(id_usuario):
     fila = _db().una(
         "SELECT TOP 1 Telefono FROM HUB_UsuariosWhatsapp "
         "WHERE IdUsuario = %s AND Activo = 1", (int(id_usuario),))
     return normalizar_chat((fila or {}).get("Telefono"))
-
-
-def _adjuntos(id_mensaje):
-    return _db().filas(
-        "SELECT Parte, Nombre, ContentType, Size, EsInline "
-        "FROM HUB_MailboxAdjuntos WHERE IdMensaje = %s ORDER BY Parte",
-        (int(id_mensaje),)) or []
 
 
 def _marcar_enviado(id_aviso, detalle):
@@ -435,126 +405,17 @@ def _armar_texto(mensaje, cuerpo, resumen, fallo_ia, fallo_traduccion=False):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# PDFs
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def _es_pdf(adjunto):
-    tipo = str(adjunto.get("ContentType") or "").lower().strip()
-    nombre = str(adjunto.get("Nombre") or "").lower().strip()
-    return tipo in ("application/pdf", "application/x-pdf") or nombre.endswith(".pdf")
-
-
-def _nombre_pdf(adjunto, numero):
-    nombre = str(adjunto.get("Nombre") or "").strip()
-    return nombre or f"adjunto-{numero}.pdf"
-
-
-def _peso(bytes_):
-    return f"{bytes_ / (1024 * 1024):.1f} MB"
-
-
-def _enviar_pdfs(chat, mensaje, adjuntos, notas):
-    """
-    Manda los PDF del correo. Nunca lanza: lo que falla se anota en `notas`.
-
-    Los bytes no tocan el disco: salen de IMAP, se mandan y se descartan.
-    """
-    candidatos = [a for a in adjuntos
-                  if _es_pdf(a) and not int(a.get("EsInline") or 0)]
-    if not candidatos:
-        return 0
-    if len(candidatos) > MAX_PDFS:
-        notas.append(f"{len(candidatos) - MAX_PDFS} PDF omitido(s): máximo {MAX_PDFS}")
-        candidatos = candidatos[:MAX_PDFS]
-
-    enviados = 0
-    total = 0
-    cliente = None
-    try:
-        cuenta = _cuenta(mensaje.get("IdCuenta"))
-        if not cuenta:
-            notas.append("PDF no enviados: la cuenta del correo no existe")
-            return 0
-        cliente = _abrir(cuenta)
-        cliente.select_folder(mensaje.get("Carpeta") or "INBOX")
-        for numero, adjunto in enumerate(candidatos, 1):
-            nombre = _nombre_pdf(adjunto, numero)
-            tam = int(adjunto.get("Size") or 0)
-            if tam > MAX_PDF_BYTES:
-                notas.append(f"{nombre} omitido: pesa {_peso(tam)}")
-                continue
-            if total + tam > MAX_PDF_TOTAL and tam:
-                notas.append(f"{nombre} omitido: el total pasaría de "
-                             f"{int(MAX_PDF_TOTAL / (1024 * 1024))} MB")
-                continue
-            try:
-                datos = cliente.fetch_parte(int(mensaje.get("UID") or 0),
-                                            str(adjunto.get("Parte") or ""))
-            except Exception as exc:
-                notas.append(f"{nombre} no se pudo bajar: {type(exc).__name__}")
-                continue
-            if not datos:
-                notas.append(f"{nombre} no se pudo bajar: vino vacío")
-                continue
-            if len(datos) > MAX_PDF_BYTES:
-                notas.append(f"{nombre} omitido: pesa {_peso(len(datos))}")
-                continue
-            if total + len(datos) > MAX_PDF_TOTAL:
-                notas.append(f"{nombre} omitido: el total pasaría de "
-                             f"{int(MAX_PDF_TOTAL / (1024 * 1024))} MB")
-                continue
-            total += len(datos)
-            ok, detalle = ow.enviar_documento(chat, datos, nombre, caption=nombre)
-            if ok:
-                enviados += 1
-            else:
-                notas.append(f"{nombre} no se pudo enviar: {str(detalle)[:120]}")
-            datos = None
-    except Exception as exc:
-        notas.append(f"PDF no enviados: {type(exc).__name__}")
-    finally:
-        if cliente is not None:
-            try:
-                cliente.close()
-            except Exception:
-                pass
-    return enviados
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # Un aviso
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def atender(fila):
-    """
-    Atiende un aviso. Devuelve `{"enviado": bool, "detalle": str}`.
-
-    Solo marca `ENVIADO` si el texto salió. Un PDF que falla queda en el
-    detalle y no cambia el estado.
-    """
-    id_aviso = int(fila.get("Id") or 0)
-    try:
-        chat = _chat(fila.get("IdUsuario") or 0)
-    except Exception as exc:
-        detalle = f"no pude resolver el WhatsApp del usuario: {exc}"
-        _marcar_fallo(id_aviso, detalle)
-        return {"enviado": False, "detalle": detalle}
-    if not chat:
-        detalle = (f"el usuario {fila.get('IdUsuario')} no tiene WhatsApp "
-                   "registrado en HUB_UsuariosWhatsapp")
-        _marcar_fallo(id_aviso, detalle)
-        return {"enviado": False, "detalle": detalle}
-
+def _preparar_texto(fila):
+    """Devuelve `(texto, error)` sin enviar ni marcar el aviso."""
     try:
         mensaje = _mensaje(fila.get("IdMensaje") or 0)
     except Exception as exc:
-        detalle = f"no pude leer el mensaje: {exc}"
-        _marcar_fallo(id_aviso, detalle)
-        return {"enviado": False, "detalle": detalle}
+        return None, f"no pude leer el mensaje: {exc}"
     if not mensaje:
-        detalle = f"el mensaje {fila.get('IdMensaje')} no está en el índice"
-        _marcar_fallo(id_aviso, detalle)
-        return {"enviado": False, "detalle": detalle}
+        return None, f"el mensaje {fila.get('IdMensaje')} no está en el índice"
 
     cuerpo = _cuerpo(mensaje)
     idioma_cuerpo = _idioma(cuerpo)
@@ -582,7 +443,42 @@ def atender(fila):
         else:
             fallo_traduccion = True
 
-    texto = _armar_texto(mensaje, cuerpo, resumen, fallo_ia, fallo_traduccion)
+    return _armar_texto(mensaje, cuerpo, resumen, fallo_ia, fallo_traduccion), None
+
+
+def _armar_resumen_lote(mensajes):
+    """Un solo mensaje cuando al mismo usuario le tocan varios correos."""
+    lineas = [f"Tienes {len(mensajes)} correos nuevos en Mailbox:", ""]
+    for mensaje in mensajes:
+        asunto = str(mensaje.get("Asunto") or "(sin asunto)").strip()
+        lineas.append(f"- {_remitente(mensaje)} · {asunto}")
+        lineas.append(f"  {_enlace(mensaje)}")
+    return _limitar("\n".join(lineas))
+
+
+def atender(fila):
+    """
+    Atiende un aviso individual. Devuelve `{"enviado": bool, "detalle": str}`.
+
+    Se conserva para llamadas sueltas; el ciclo normal agrupa por usuario.
+    """
+    id_aviso = int(fila.get("Id") or 0)
+    try:
+        chat = _chat(fila.get("IdUsuario") or 0)
+    except Exception as exc:
+        detalle = f"no pude resolver el WhatsApp del usuario: {exc}"
+        _marcar_fallo(id_aviso, detalle)
+        return {"enviado": False, "detalle": detalle}
+    if not chat:
+        detalle = (f"el usuario {fila.get('IdUsuario')} no tiene WhatsApp "
+                   "registrado en HUB_UsuariosWhatsapp")
+        _marcar_fallo(id_aviso, detalle)
+        return {"enviado": False, "detalle": detalle}
+
+    texto, error = _preparar_texto(fila)
+    if error:
+        _marcar_fallo(id_aviso, error)
+        return {"enviado": False, "detalle": error}
     try:
         ok, respuesta = ow.enviar_texto(chat, texto)
     except Exception as exc:
@@ -591,25 +487,11 @@ def atender(fila):
         detalle = f"el texto no salió: {str(respuesta)[:200]}"
         _marcar_fallo(id_aviso, detalle)
         return {"enviado": False, "detalle": detalle}
-
-    notas = []
     try:
-        adjuntos = _adjuntos(mensaje.get("Id"))
-    except Exception as exc:
-        adjuntos = []
-        notas.append(f"no pude leer los adjuntos: {type(exc).__name__}")
-    pdfs = _enviar_pdfs(chat, mensaje, adjuntos, notas)
-
-    detalle = "texto enviado"
-    if pdfs:
-        detalle += f"; {pdfs} PDF enviado(s)"
-    if notas:
-        detalle += "; " + "; ".join(notas)
-    try:
-        _marcar_enviado(id_aviso, detalle)
+        _marcar_enviado(id_aviso, "texto enviado")
     except Exception as exc:
         _log(f"el aviso {id_aviso} salió pero no se pudo marcar: {exc}")
-    return {"enviado": True, "detalle": detalle}
+    return {"enviado": True, "detalle": "texto enviado"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -631,23 +513,75 @@ def ciclo(limite=LOTE):
 
     enviados = 0
     errores = 0
+    grupos = {}
+    orden = []
     for fila in lote:
+        uid = fila.get("IdUsuario") or 0
+        if uid not in grupos:
+            grupos[uid] = []
+            orden.append(uid)
+        grupos[uid].append(fila)
+
+    for uid in orden:
+        filas = grupos[uid]
         try:
-            resultado = atender(fila)
+            chat = _chat(uid)
         except Exception as exc:
-            id_aviso = int(fila.get("Id") or 0)
-            detalle = f"{type(exc).__name__}: {exc}"
-            _log(f"aviso {id_aviso} falló: {detalle}")
-            try:
-                _marcar_fallo(id_aviso, detalle)
-            except Exception:
-                pass
-            errores += 1
+            detalle = f"no pude resolver el WhatsApp del usuario: {exc}"
+            for fila in filas:
+                _marcar_fallo(int(fila.get("Id") or 0), detalle)
+                errores += 1
             continue
-        if resultado.get("enviado"):
-            enviados += 1
+        if not chat:
+            detalle = (f"el usuario {uid} no tiene WhatsApp "
+                       "registrado en HUB_UsuariosWhatsapp")
+            for fila in filas:
+                _marcar_fallo(int(fila.get("Id") or 0), detalle)
+                errores += 1
+            continue
+
+        listos = []
+        for fila in filas:
+            id_aviso = int(fila.get("Id") or 0)
+            try:
+                texto, error = _preparar_texto(fila)
+            except Exception as exc:
+                texto, error = None, f"{type(exc).__name__}: {exc}"
+            if error:
+                _marcar_fallo(id_aviso, error)
+                errores += 1
+                continue
+            try:
+                mensaje = _mensaje(fila.get("IdMensaje") or 0)
+            except Exception:
+                mensaje = None
+            listos.append((fila, mensaje, texto))
+        if not listos:
+            continue
+
+        if len(listos) == 1:
+            texto = listos[0][2]
         else:
-            errores += 1
+            texto = _armar_resumen_lote(
+                [m for _f, m, _t in listos if m])
+
+        try:
+            ok, respuesta = ow.enviar_texto(chat, texto)
+        except Exception as exc:
+            ok, respuesta = False, f"{type(exc).__name__}: {exc}"
+        if not ok:
+            detalle = f"el texto no salió: {str(respuesta)[:200]}"
+            for fila, _msg, _txt in listos:
+                _marcar_fallo(int(fila.get("Id") or 0), detalle)
+                errores += 1
+            continue
+
+        for fila, _msg, _txt in listos:
+            try:
+                _marcar_enviado(int(fila.get("Id") or 0), "texto enviado")
+            except Exception as exc:
+                _log(f"el aviso {fila.get('Id')} salió pero no se pudo marcar: {exc}")
+        enviados += 1
 
     detalle = (f"{len(lote)} pendientes; {enviados} enviados; "
                f"{errores} con error")

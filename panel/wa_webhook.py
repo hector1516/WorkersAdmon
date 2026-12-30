@@ -548,6 +548,65 @@ def _respuesta(datos):
                 return wa_bot.responder(datos["chat_id"], datos["telefono"],
                                         datos["texto"]), "bot"
             adjunto = _adjunto(datos, usuario)
+
+            # Impresion de PDF en impresora Canon de la oficina
+            try:
+                import wa_impresion
+                texto_msg = datos.get("texto") or ""
+                adjunto_es_pdf = (adjunto is not None
+                                  and adjunto.get("mime") == "application/pdf"
+                                  and not adjunto.get("error"))
+
+                # Caso 1: PDF con caption de impresion -> imprimir inmediatamente
+                if adjunto_es_pdf and wa_impresion.es_intencion_imprimir(texto_msg):
+                    resultado = wa_impresion.imprimir(adjunto["ruta"])
+                    if adjunto.get("id"):
+                        import wa_adjuntos
+                        wa_adjuntos.marcar_usado(adjunto["id"])
+                    if resultado["ok"]:
+                        wa_impresion.registrar_impresion(
+                            datos["chat_id"], usuario.get("id"),
+                            adjunto.get("nombre"), True)
+                        return ("Imprimiendo el PDF en la impresora de la "
+                                "oficina. En un momento estara listo.", "accion")
+                    else:
+                        wa_impresion.registrar_impresion(
+                            datos["chat_id"], usuario.get("id"),
+                            adjunto.get("nombre"), False, resultado["error"])
+                        return ("No pude imprimir el PDF. "
+                                + (resultado["error"] or "Error desconocido"),
+                                "accion")
+
+                # Caso 2: mensaje "imprimeme" sin adjunto -> buscar ultimo PDF
+                if (adjunto is None
+                        and wa_impresion.es_intencion_imprimir(texto_msg)):
+                    ultimo = wa_impresion.ultimo_pdf(datos["chat_id"])
+                    if ultimo and ultimo.get("ruta"):
+                        resultado = wa_impresion.imprimir(ultimo["ruta"])
+                        if ultimo.get("id"):
+                            import wa_adjuntos
+                            wa_adjuntos.marcar_usado(ultimo["id"])
+                        if resultado["ok"]:
+                            wa_impresion.registrar_impresion(
+                                datos["chat_id"], usuario.get("id"),
+                                ultimo.get("nombre"), True)
+                            return ("Imprimiendo el PDF en la impresora de la "
+                                    "oficina. En un momento estara listo.",
+                                    "accion")
+                        else:
+                            wa_impresion.registrar_impresion(
+                                datos["chat_id"], usuario.get("id"),
+                                ultimo.get("nombre"), False, resultado["error"])
+                            return ("No pude imprimir el PDF. "
+                                    + (resultado["error"] or "Error desconocido"),
+                                    "accion")
+                    else:
+                        return ("No tengo un PDF reciente para imprimir. "
+                                "Enviamelo primero y luego dime 'imprimelo'.",
+                                "accion")
+            except Exception as exc:
+                print(f"[wa_webhook] impresion fallo y se ignora: {exc}")
+
             respuesta = _accion_modulo(datos, usuario, adjunto)
             if respuesta:
                 return respuesta, "accion"
@@ -582,12 +641,23 @@ def _respuesta(datos):
     return texto, origen
 
 
+def _es_intento_galeria(texto):
+    """El worker de fotos responde los comandos de galería; aquí se calla."""
+    try:
+        import wa_fotos_gallery
+        return wa_fotos_gallery.es_intento_galeria(texto)
+    except Exception:
+        return False
+
+
 def _contestarbot(datos):
     """
     Contesta el mensaje si el chat sigue en BOT. Nunca lanza: el webhook ya
     guardo el mensaje y OpenWA solo necesita su 200.
     """
     try:
+        if _es_intento_galeria(datos.get("texto")):
+            return
         if _estado_conversacion(datos["chat_id"]) != "BOT":
             return
         # Tope por hora (chat y sesion). Si ya se llego, el mensaje queda

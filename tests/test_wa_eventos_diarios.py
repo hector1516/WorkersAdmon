@@ -79,16 +79,25 @@ class Felicitaciones(EventosBase):
 
 
 class Cotizaciones(EventosBase):
-    def test_autor_y_copia(self):
-        total = ev.cotizaciones(None, date(2026, 11, 30))
-        self.assertEqual(total, 2)
-        autor = self.enviados[0][1]
-        self.assertIn("1321", autor)
-        self.assertIn("Hussmann", autor)
-        self.assertIn("20 día", autor)
-        self.assertIn("admon.ecc-sa.com.mx/cotizaciones/1321", autor)
-        copia = self.enviados[1][1]
-        self.assertIn("listas para facturar", copia)
+    def test_ciclo_no_manda_cotizaciones_sueltas(self):
+        from datetime import datetime
+        from unittest import mock
+
+        class ConexionFalsa:
+            def close(self):
+                pass
+
+        class DbFalsa:
+            def get_connection(self):
+                return ConexionFalsa()
+
+        with mock.patch.object(ev, "now_mx", return_value=datetime(2026, 11, 30, 9, 5)), \
+                mock.patch.object(ev, "db", DbFalsa()), \
+                mock.patch.object(ev, "felicitaciones", return_value=0):
+            total = ev.ciclo()[1]
+
+        self.assertEqual(total, 0)
+        self.assertEqual(self.enviados, [])
 
     def test_anios(self):
         self.assertEqual(ev._anios(date(2011, 11, 30), date(2026, 11, 30)), 15)

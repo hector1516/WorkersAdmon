@@ -102,11 +102,6 @@ WORKERS_SPEC = {
         _f("WA_FIRMADOS_DRY_RUN", "Modo ensayo", "bool", "env", default=False,
            ayuda="Con ON arma el texto y el PDF y los deja en el log, pero no "
                  "envía al grupo ni mueve el cursor."),
-        _f("WA_FIRMADOS_AVISO_TECNICOS", "Avisar al técnico", "bool", "env",
-           default=True,
-           ayuda="Con ON manda al técnico (y a quien participó) un mensaje "
-                 "personal sin PDF, con el folio y el enlace al reporte en "
-                 "Field. El PDF sigue yendo solo al grupo Servicios."),
         _f("whatsapp_grupo_servicios", "Grupo de WhatsApp", "text", "hub_config",
            clave="whatsapp_grupo_servicios",
            ayuda="Id del grupo «Servicios» (@g.us). Se copia de Notificaciones → "
@@ -159,11 +154,12 @@ WORKERS_SPEC = {
                  "horas, así que 15 min basta."),
         _f("wa_rec_activo", "Recordatorios activos", "bool", "hub_config",
            clave="wa_rec_activo", default="1",
-           ayuda="Con No el worker late pero no manda ningún mensaje."),
+           ayuda="Con No el worker late pero no manda ningún mensaje. Un solo "
+                 "mensaje diario por persona con todos sus pendientes."),
         _f("wa_rec_km_dias", "Días sin lectura de km", "number", "hub_config",
            clave="wa_rec_km_dias", default=3, min=1, max=365, unidad="días",
-           ayuda="Un auto asignado con más de estos días sin lectura de "
-                 "odómetro dispara el aviso a su conductor."),
+           ayuda="Un auto asignado sin lectura de odómetro avisa una sola vez "
+                 "por pendiente al conductor; no repite hasta que registre."),
         _f("wa_rec_vale_horas", "Horas de gracia del vale", "number",
            "hub_config", clave="wa_rec_vale_horas", default=48, min=1,
            max=8760, unidad="horas",
@@ -173,11 +169,11 @@ WORKERS_SPEC = {
            ayuda="Tope de recordatorios de vales por persona, para no insistir "
                  "para siempre. Va uno al día, en un solo mensaje con todos "
                  "sus vales pendientes."),
-        _f("wa_rec_vale_individual", "Un aviso por vale", "bool", "hub_config",
+        _f("wa_rec_vale_individual", "Detalle por vale", "bool", "hub_config",
            clave="wa_rec_vale_individual", default="0",
-           ayuda="Con Sí se manda un mensaje por cada vale pendiente, con "
-                 "folio, monto, fecha y el enlace a Field, en lugar del "
-                 "resumen agrupado. Sigue siendo uno por vale y por día."),
+           ayuda="Con Sí incluye folio, monto, fecha y enlace de cada vale "
+                 "pendiente; todo va en UN solo mensaje por persona junto con "
+                 "sus demás pendientes."),
         _f("wa_rec_reporte", "Recordar reportes sin firma", "bool", "hub_config",
            clave="wa_rec_reporte", default="1",
            ayuda="Con Sí avisa al técnico de los reportes que llevan días sin "
@@ -192,25 +188,23 @@ WORKERS_SPEC = {
            ayuda="Un vale con más días desde FechaSolicitud ya no se recuerda: "
                  "son tickets que no se van a subir. La misma regla aplica en "
                  "cron_vales_recordatorios y en el resumen de Telegram."),
-        _f("wa_rec_resumen", "Resumen del lunes", "bool", "hub_config",
-           clave="wa_rec_resumen", default="1",
-           ayuda="Con No se omite el resumen del lunes 09:00-09:30."),
         _f("wa_rec_max_dia", "Mensajes por usuario al día", "number",
-           "hub_config", clave="wa_rec_max_dia", default=3, min=1, max=20,
-           ayuda="Tope diario por usuario (cuenta sólo lo enviado)."),
+           "hub_config", clave="wa_rec_max_dia", default=1, min=1, max=20,
+           ayuda="Un solo mensaje consolidado por usuario al día (cuenta sólo "
+                 "lo enviado)."),
         _f("ventana", "Ventana de envío", "const", "const",
-           valor="lunes a viernes, 09:00-18:30 (hora México)",
+           valor="lunes a viernes, 08:30-18:30 (2027) (hora México)",
            ayuda="Fuera de la ventana no sale nada; el ciclo siguiente lo "
-                 "recoge. El resumen del lunes sale sólo entre 09:00 y 09:30."),
+                 "recoge. Todos los pendientes del usuario van en un mensaje."),
     ],
     "wa_resumen_diario": [
         _f("WA_RESUMEN_CICLO_SEG", "Intervalo de revisión", "number", "env",
            default=300, min=60, max=86400, unidad="seg",
            ayuda="Cada cuántos segundos revisa si ya es la hora del resumen. "
                  "La hora es un umbral, no una ventana: 5 min basta."),
-        _f("wa_resumen_activo", "Resumen activo", "bool", "hub_config",
-           clave="wa_resumen_activo", default="1",
-           ayuda="Con No el worker late pero no manda ningún mensaje."),
+        _f("wa_resumen_activo", "Resumen activo (retirado)", "bool", "hub_config",
+           clave="wa_resumen_activo", default="0",
+           ayuda="Retirado: el resumen diario de WhatsApp ya no se envía."),
         _f("wa_resumen_hora", "Hora del resumen", "text", "hub_config",
            clave="wa_resumen_hora", default="18:30",
            ayuda="Hora de México (HH:MM) a partir de la cual sale el resumen "
@@ -233,11 +227,8 @@ WORKERS_SPEC = {
            ayuda="Cada cuántos segundos revisa si ya son las 9:00."),
         _f("wa_eventos_activo", "Avisos de las 9", "bool", "hub_config",
            clave="wa_eventos_activo", default="1",
-           ayuda="Cumpleaños, aniversarios y cotizaciones listas para facturar."),
-        _f("wa_cotiza_copia", "Copia de cotizaciones", "text", "hub_config",
-           clave="wa_cotiza_copia", default="11,4",
-           ayuda="Ids de usuario que reciben el resumen de cotizaciones listas "
-                 "para facturar, separados por coma. Por omisión Rosy y Priscila."),
+           ayuda="Cumpleaños y aniversarios. Las cotizaciones listas para "
+                 "facturar van en el resumen diario de las 18:30."),
     ],
     "wa_correo_notificador": [
         _f("WA_CORREO_CICLO_SEG", "Intervalo de revisión", "number", "env",
@@ -297,9 +288,13 @@ WORKERS_SPEC = {
            "hub_config", clave="wa_asist_max_dia", default=3, min=1, max=20,
            ayuda="Tope diario por persona; cuenta sólo lo enviado y el "
                  "resumen del viernes no entra."),
-        _f("wa_asist_resumen", "Resumen del viernes", "bool", "hub_config",
-           clave="wa_asist_resumen", default="1",
-           ayuda="Con No se omite el resumen del viernes a las 18:30."),
+        _f("wa_asist_resumen", "Resumen del viernes (retirado)", "bool",
+           "hub_config", clave="wa_asist_resumen", default="0",
+           ayuda="Retirado: ya no se manda resumen de asistencia."),
+        _f("wa_asist_rutina", "Avisar entrada y salida normales", "bool",
+           "hub_config", clave="wa_asist_rutina", default="0",
+           ayuda="Apagado: solo se avisan excepciones (llegada tarde, salida "
+                 "temprana, ausencia larga) y el resumen del viernes."),
         _f("ventana", "Ventana de envío", "const", "const",
            valor="08:00-19:30 (sábado hasta 14:30), hora México",
            ayuda="Fuera de la ventana no sale nada. Solo al propio empleado y "

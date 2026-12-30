@@ -54,7 +54,8 @@ def _repetido_hoy(chat, texto):
         return False
 
 
-def _encolar(id_evento, datos, adjunto=None, adjunto_nombre=None, adjunto_tipo=None):
+def _encolar(id_evento, datos, adjunto=None, adjunto_nombre=None, adjunto_tipo=None,
+             clave=None, ventana='EVENTO'):
     """
     Paso comun de todos los avisos: lee el evento, normaliza a quien va, arma el
     texto y mete un mensaje por telefono en la cola.
@@ -102,8 +103,15 @@ def _encolar(id_evento, datos, adjunto=None, adjunto_nombre=None, adjunto_tipo=N
         if _repetido_hoy(chat, texto):
             print(f"openwa_alerts: {id_evento} ya se mandó hoy a un chat; no se repite")
             continue
-        if db.queue_openwa_alerta(id_evento, chat, texto,
-                                  adjunto, adjunto_nombre, adjunto_tipo):
+        try:
+            encolado = db.queue_openwa_alerta(
+                id_evento, chat, texto, adjunto, adjunto_nombre, adjunto_tipo,
+                clave=clave, ventana=ventana)
+        except TypeError:
+            # Compatibilidad con dobles de prueba viejos que no aceptan clave.
+            encolado = db.queue_openwa_alerta(
+                id_evento, chat, texto, adjunto, adjunto_nombre, adjunto_tipo)
+        if encolado:
             encolados += 1
     if encolados:
         print(f"openwa_alerts: {id_evento} encolado a {encolados} chat(s)")
@@ -123,7 +131,8 @@ def alertar_kilometros(id_automovil, kilometros, id_usuario, usuario_actual=''):
         fecha, hora = nm.ahora_mx()
         datos = nm.datos_kilometros(id_automovil, kilometros, id_usuario, fecha, hora,
                                     usuario_actual=usuario_actual)
-        return _encolar('KILOMETROS', datos)
+        return _encolar('KILOMETROS', datos,
+                        clave=f'KILOMETROS:{id_automovil}:{fecha}')
     except Exception as e:
         print(f"alertar_kilometros (whatsapp) error: {e}")
         traceback.print_exc()
@@ -146,7 +155,8 @@ def alertar_ticket_oxxogas(folio_ticket, id_vehiculo=None, id_cliente=None,
                                 descripcion, fecha, hora, usuario_actual=usuario_actual)
         foto = nm.normalizar_foto(foto_bytes)
         return _encolar('OXXOGAS_TICKET', datos, foto,
-                        'foto.jpg' if foto else None, 'imagen' if foto else None)
+                        'foto.jpg' if foto else None, 'imagen' if foto else None,
+                        clave=f'OXXOGAS_TICKET:{folio_ticket}' if folio_ticket else None)
     except Exception as e:
         print(f"alertar_ticket_oxxogas (whatsapp) error: {e}")
         traceback.print_exc()
@@ -186,7 +196,8 @@ def alertar_reporte_firmado(id_reporte, usuario_firma=''):
                   f"se mandara solo el texto")
 
         return _encolar('REPORTE_SERVICIO', datos, pdf, nombre,
-                        'documento' if pdf else None)
+                        'documento' if pdf else None,
+                        clave=f'REPORTE_SERVICIO:{id_reporte}')
     except Exception as e:
         print(f"alertar_reporte_firmado (whatsapp) error: {e}")
         traceback.print_exc()
@@ -214,11 +225,14 @@ def alertar_saldo_govale(saldo, saldo_fecha, umbral=2000.0, solo_si_bajo=False,
     """
     try:
         datos = nm.datos_saldo(saldo, saldo_fecha, umbral)
+        hoy = nm.ahora_mx()[0]
         enviados = 0
         if not solo_si_bajo:
-            enviados += _encolar('GOVALE_SALDO', datos)
+            enviados += _encolar('GOVALE_SALDO', datos,
+                                 clave=f'GOVALE_SALDO:{hoy}', ventana='DIA')
         if incluir_bajo and 'BAJO' in datos['Estado']:
-            enviados += _encolar('GOVALE_SALDO_BAJO', datos)
+            enviados += _encolar('GOVALE_SALDO_BAJO', datos,
+                                 clave='GOVALE_SALDO_BAJO', ventana=hoy)
         return enviados
     except Exception as e:
         print(f"alertar_saldo_govale (whatsapp) error: {e}")

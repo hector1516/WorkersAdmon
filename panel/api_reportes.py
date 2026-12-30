@@ -52,6 +52,7 @@ def _reportes_kpis(handler, params, cuerpo):
 
 
 def _usuario_email(handler):
+    # Primero intentar desde la cookie de sesión del panel
     user = None
     try:
         user = auth.get_user_from_cookie(handler)
@@ -59,6 +60,14 @@ def _usuario_email(handler):
         pass
     if user:
         return user.get("email", "anonimo")
+    # Si no hay cookie, leer el email del body (reportes desde Admon/Field)
+    try:
+        cuerpo = handler._read_json() if hasattr(handler, "_read_json") else {}
+        email = (cuerpo.get("email") or "").strip()
+        if email:
+            return email
+    except Exception:
+        pass
     return "anonimo"
 
 

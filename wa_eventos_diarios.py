@@ -1,15 +1,15 @@
 """
-wa_eventos_diarios.py — felicitaciones y cotizaciones listas para facturar
-=========================================================================
+wa_eventos_diarios.py — felicitaciones del Team ECCSA
+=====================================================
 
-Un solo worker para los avisos de las 9:00:
+Un worker para los avisos de las 9:00:
 
-1. Cumpleaños y aniversarios del Team ECCSA:
-   - mensaje personal y emotivo al festejado;
-   - aviso a los demás colaboradores con WhatsApp.
-2. Cotizaciones de materiales en estado "lista para facturar" (`Color = 1`):
-   - resumen diario al autor de cada cotización;
-   - copia a facturación (Rosy y Priscila).
+- Cumpleaños y aniversarios:
+  - mensaje personal y emotivo al festejado;
+  - aviso a los demás colaboradores con WhatsApp.
+
+Las cotizaciones listas para facturar ya no se mandan aparte: viven en el
+resumen diario de las 18:30 (`wa_resumen_diario`).
 
 Nada se manda dos veces el mismo día: cada aviso se registra en
 `HUB_WaRecordatorios` con una clave por persona y fecha.
@@ -41,17 +41,9 @@ SQL_USUARIOS = (
     "WHERE u.Activo = 1 AND w.Activo = 1 "
     "AND LTRIM(RTRIM(ISNULL(w.Telefono, ''))) <> ''"
 )
-SQL_COTIZACIONES = (
-    "SELECT i.Folio, i.IdCliente, c.Cliente, i.Contacto, i.Descripcion, "
-    "       i.Fecha, i.Autor, i.Nota "
-    "FROM IndiceMateriales i "
-    "LEFT JOIN Clientes c ON c.IdCliente = i.IdCliente "
-    "WHERE i.Color = 1 "
-    "ORDER BY i.Fecha ASC, i.Folio ASC"
-)
 SQL_CONFIG = (
     "SELECT Clave, CAST(Valor AS VARCHAR(200)) AS Valor FROM HUB_Config "
-    "WHERE Clave IN ('wa_eventos_activo', 'wa_cotiza_copia')"
+    "WHERE Clave IN ('wa_eventos_activo')"
 )
 
 
@@ -245,87 +237,6 @@ def felicitaciones(conn, hoy=None):
     return enviados
 
 
-def _linea_cotizacion(fila, hoy):
-    folio = str(fila.get("Folio") or "").strip()
-    cliente = str(fila.get("Cliente") or fila.get("IdCliente") or "").strip()
-    fecha = fila.get("Fecha")
-    dias = (hoy - fecha).days if isinstance(fecha, date) else 0
-    desc = " ".join(str(fila.get("Descripcion") or "").split())[:70]
-    return (f"- {folio} · {cliente} · {_fecha_corta(fecha)} · {dias} día(s)\n"
-            f"  {desc}\n  {ENLACE_COT}/{folio}")
-
-
-def _resumen_cotizaciones(filas, hoy, encabezado):
-    if not filas:
-        return None
-    lineas = [encabezado, ""]
-    for fila in filas[:10]:
-        lineas.append(_linea_cotizacion(fila, hoy))
-    if len(filas) > 10:
-        lineas.append(f"... y {len(filas) - 10} más en Admon.")
-    lineas.append("")
-    lineas.append(f"Total listas para facturar: {len(filas)}.")
-    return "\n".join(lineas)
-
-
-def cotizaciones(conn, hoy=None):
-    """Recordatorio diario de cotizaciones listas para facturar."""
-    hoy = hoy or now_mx().date()
-    filas = _filas(conn, SQL_COTIZACIONES)
-    if not filas:
-        return 0
-    activo, copia = _config(conn)
-    if not activo:
-        return 0
-
-    por_autor = {}
-    for fila in filas:
-        autor = str(fila.get("Autor") or "").strip()
-        por_autor.setdefault(autor, []).append(fila)
-
-    telefonos = {
-        str(f.get("Nombre") or "").strip(): str(f.get("Telefono") or "").strip()
-        for f in _filas(conn, SQL_USUARIOS)
-    }
-    usuarios = {
-        str(f.get("Nombre") or "").strip(): int(f.get("Id"))
-        for f in _filas(conn, SQL_USUARIOS)
-    }
-
-    enviados = 0
-    for autor, lista in por_autor.items():
-        telefono = telefonos.get(autor)
-        uid = usuarios.get(autor)
-        if not telefono or not uid:
-            continue
-        if _ya_enviado(conn, "COTIZACION", f"q{hoy.isoformat()}", uid, hoy):
-            continue
-        texto = _resumen_cotizaciones(
-            lista, hoy,
-            f"Tienes {len(lista)} cotización(es) listas para facturar:")
-        ok, detalle = _enviar(telefono, texto)
-        _registrar(conn, "COTIZACION", f"q{hoy.isoformat()}", uid, hoy,
-                   ok, detalle)
-        enviados += 1 if ok else 0
-
-    if copia:
-        texto = _resumen_cotizaciones(
-            filas, hoy,
-            "Cotizaciones listas para facturar en Admon:")
-        for uid in copia:
-            telefono = next((t for n, t in telefonos.items()
-                             if usuarios.get(n) == uid), "")
-            if not telefono:
-                continue
-            if _ya_enviado(conn, "COTIZACION", f"c{hoy.isoformat()}", uid, hoy):
-                continue
-            ok, detalle = _enviar(telefono, texto)
-            _registrar(conn, "COTIZACION", f"c{hoy.isoformat()}", uid, hoy,
-                       ok, detalle)
-            enviados += 1 if ok else 0
-    return enviados
-
-
 def ciclo():
     hoy = now_mx()
     if hoy.hour != HORA or hoy.minute > MINUTO_MAX:
@@ -333,7 +244,6 @@ def ciclo():
     conn = db.get_connection()
     try:
         enviados = felicitaciones(conn, hoy.date())
-        enviados += cotizaciones(conn, hoy.date())
         return f"{enviados} mensaje(s)", enviados
     except Exception as exc:
         _log(f"falló el ciclo: {exc}")

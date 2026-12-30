@@ -192,18 +192,28 @@ def recibir(datos, persona, conn=None):
         return None
 
 
-def marcar_usado(id_adjunto, conn=None):
-    """Marca el adjunto como consumido por una acción. Nunca lanza."""
-    if not id_adjunto:
-        return False
+def ultimo_pdf(chat_id, conn=None):
+    """Busca el PDF más reciente no usado del chat en HUB_BotAdjuntos.
+    Devuelve dict con id, ruta, nombre o None. Nunca lanza."""
     try:
         conexion = _conexion(conn)
         with conexion.cursor() as cur:
             cur.execute(
-                "UPDATE HUB_BotAdjuntos SET Usado = 1 WHERE Id = %s",
-                (int(id_adjunto),))
-        conexion.commit()
-        return True
+                "SELECT TOP 1 Id, Ruta, Nombre, MimeType "
+                "FROM HUB_BotAdjuntos "
+                "WHERE ChatId = %s AND MimeType = 'application/pdf' "
+                "AND Usado = 0 "
+                "ORDER BY Id DESC",
+                (_texto(chat_id, MAX_CHAT),))
+            row = cur.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0],
+                "ruta": row[1],
+                "nombre": row[2],
+                "mime": row[3],
+            }
     except Exception as exc:
-        _log(f"no se pudo marcar el adjunto {id_adjunto}: {exc}")
-        return False
+        _log(f"no se pudo buscar ultimo PDF: {exc}")
+        return None

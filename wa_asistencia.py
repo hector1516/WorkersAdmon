@@ -6,15 +6,16 @@ El escáner de red ya sabe quién está en la oficina (`HUB_NetworkScanResults`
 cruzado con `HUB_NetworkDevices`). Este worker convierte ese dato en cuatro
 avisos al **propio empleado**, nunca a su jefe:
 
-  1. **ENTRADA**: el primer escaneo del día. Puntual, tarde (con memoria del
-     día anterior y de la semana) o temprano.
+  1. **ENTRADA**: por omisión solo la **llegada tarde** (con memoria del día
+     anterior y de la semana). Con `wa_asist_rutina` encendido también se
+     avisa la puntual y la temprana.
   2. **AUSENCIA LARGA**: solo después de 3 días naturales seguidos sin un
      escaneo en la oficina. Es un solo mensaje por racha, con preocupación y
      preguntando si la persona está bien. No hay aviso diario ni segundo aviso.
-  3. **SALIDA**: cuando lleva `wa_asist_salida_gap_min` minutos sin escaneo
-     pasadas las 17:00 (el sábado y el domingo, 30 minutos antes de la salida
-     del turno). Si el último escaneo fue 15 minutos o más antes de la hora de
-     salida, el texto lo dice.
+  3. **SALIDA**: por omisión solo la **salida temprana** (cuando lleva
+     `wa_asist_salida_gap_min` minutos sin escaneo pasadas las 17:00 y el
+     último escaneo fue 15 minutos o más antes de la hora de salida). Con
+     `wa_asist_rutina` encendido también se avisa la salida normal.
   4. **RESUMEN**: viernes 18:30, días presente, llegadas tarde y racha. Sin
      datos no se manda.
 
@@ -27,7 +28,7 @@ avisos al **propio empleado**, nunca a su jefe:
   `FechaHasta` NULL o no vencida); si hay varios, el `FechaDesde` más
   reciente. Lunes a viernes usa `LV_*`, sábado `Sab_*` y domingo `Dom_*`; un
   sábado o domingo sin horas es descanso y no avisa. Sin turno vigente se usan
-  las horas de oficina (L-V 09:00-18:30, sábado 09:30-13:30).
+  las horas de oficina (L-V 08:30-18:30 a partir de 2027, antes 09:00-18:30; sabados y domingos descanso).
 - La tolerancia de llegada es `Tol_Llegada_Min` del turno; si viene NULL, la
   clave `wa_asist_tolerancia_min`.
 - Ventana de envío 08:00-19:30 (sábado hasta 14:30).
@@ -94,6 +95,7 @@ CLAVES_CONFIG = (
     "wa_asist_max_dia",
     "wa_asist_resumen",
     "wa_asist_usuarios",
+    "wa_asist_rutina",
 )
 
 DEFAULTS = {
@@ -103,6 +105,9 @@ DEFAULTS = {
     "salida_gap_min": 30,
     "max_dia": 3,
     "resumen": True,
+    # Apagado por defecto: solo excepciones (tarde / salida temprana), la
+    # entrada y salida normales no son noticia.
+    "rutina": False,
 }
 
 # ── SQL ──────────────────────────────────────────────────────────────────────
@@ -667,6 +672,7 @@ def leer_config(conn):
                         DEFAULTS["max_dia"], minimo=1),
         "resumen": _flag(valores.get("wa_asist_resumen"), DEFAULTS["resumen"]),
         "usuarios": _ids(valores.get("wa_asist_usuarios")),
+        "rutina": _flag(valores.get("wa_asist_rutina"), DEFAULTS["rutina"]),
     }
 
 
@@ -784,12 +790,29 @@ def atender_usuario(conn, fila, cfg, ahora, enviar):
             usados += 1
         return 1
 
-    # 1) Entrada. Se arma el texto solo si hace falta: mirar el historial y los
-    # escaneos de ayer para un aviso que ya se mandó es trabajo tirado.
+    # 1) Entrada. Con `wa_asist_rutina` apagado (default) solo se avisa la
+    # excepción: llegada tarde. La puntual y la temprana no se notifican.
     if escaneos and not _ya_hoy(conn, "ENTRADA", usuario_id, hoy):
-        texto = texto_entrada(conn, usuario_id, nombre, escaneos[0],
-                              esperada, hoy, tolerancia_min, ahora)
-        intentar("ENTRADA", texto, f"entrada {_hm(escaneos[0])}")
+        es_tarde = escaneos[0] > (
+            datetime.combine(hoy, esperada) + timedelta(minutes=tolerancia_min))
+        if cfg.get("rutina") or es_tarde:
+            texto = texto_entrada(conn, usuario_id, nombre, escaneos[0],
+                                  esperada, hoy, tolerancia_min, ahora)
+            intentar("ENTRADA", texto, f"entrada {_hm(escaneos[0])}")
+
+    # Puntos ECCSA Legends: llegar temprano suma, aunque el aviso no salga
+    # (tope diario, sin WhatsApp, etc.). La idempotencia es por día.
+    if escaneos:
+        llegada_temprana = escaneos[0] <= datetime.combine(
+            hoy, esperada) - timedelta(minutes=MARGEN_LLEGADA_TEMPRANA)
+        if llegada_temprana:
+            try:
+                import eccsa_db
+                eccsa_db.registrar_puntos_asistencia(
+                    conn, usuario_id, "asistencia_temprana",
+                    int(hoy.strftime("%Y%m%d")))
+            except Exception as exc:
+                _log(f"puntos asistencia temprana {usuario_id}: {exc}")
 
     # 2) Ausencia larga: solo después de tres días laborables seguidos sin
     #    visita. Un mensaje por racha; no hay aviso diario ni segundo aviso.
@@ -810,16 +833,25 @@ def atender_usuario(conn, fila, cfg, ahora, enviar):
                 hoy.weekday(), salida_esperada)):
         ultimo = escaneos[-1]
         if (ahora - ultimo) >= timedelta(minutes=cfg["salida_gap_min"]):
-            texto = texto_salida(conn, usuario_id, nombre, ultimo,
-                                 salida_esperada, hoy, ahora)
-            intentar("SALIDA", texto, f"salida {_hm(ultimo)}")
+            salida_temprana = ultimo <= datetime.combine(
+                hoy, salida_esperada) - timedelta(
+                minutes=MARGEN_SALIDA_TEMPRANA)
+            if salida_temprana:
+                try:
+                    import eccsa_db
+                    eccsa_db.registrar_puntos_asistencia(
+                        conn, usuario_id, "salida_temprana",
+                        int(hoy.strftime("%Y%m%d")))
+                except Exception as exc:
+                    _log(f"puntos salida temprana {usuario_id}: {exc}")
+            # Salida normal no se avisa; solo la temprana (o con rutina activa).
+            if salida_temprana or cfg.get("rutina"):
+                texto = texto_salida(conn, usuario_id, nombre, ultimo,
+                                     salida_esperada, hoy, ahora)
+                intentar("SALIDA", texto, f"salida {_hm(ultimo)}")
 
-    # 4) Resumen del viernes. No cuenta para el tope diario.
-    if cfg["resumen"] and _es_resumen(ahora):
-        texto = _resumen_semana(conn, usuario_id, nombre, ahora, cfg)
-        if texto:
-            intentar("RESUMEN", texto,
-                     f"resumen viernes {hoy.isoformat()}", cuenta=False)
+    # 4) El resumen del viernes se quitó como notificación. Los datos siguen
+    # disponibles para el módulo de asistencia; aquí ya no se envía nada.
 
     return enviados
 
