@@ -122,20 +122,15 @@ def _get_o_crear_compra(conn, plataforma, descripcion, fecha, estado, correo_id)
     descripcion = _limpiar_texto(descripcion) or "Sin descripción"
     clave = _clave_descripcion(descripcion)
     cur = conn.cursor(as_dict=True)
-    # Comparar con la clave normalizada: los correos traen marcas invisibles
-    # (LRM/RLM) y signos que SQL Server guarda distinto; antes cada vuelta
-    # insertaba una compra nueva para el mismo pedido.
+    # Buscar por plataforma + clave normalizada (SQL-level, no iterar en Python)
     cur.execute("""
         SELECT Id, Estado, Descripcion
         FROM HUB_Compras
         WHERE Plataforma = %s AND Activo = 1
+          AND REPLACE(REPLACE(REPLACE(LOWER(Descripcion), ' ', ''), '.', ''), ',', '') = %s
         ORDER BY Id DESC
-    """, (plataforma,))
-    row = None
-    for candidato in cur.fetchall() or []:
-        if _clave_descripcion(candidato.get("Descripcion")) == clave:
-            row = candidato
-            break
+    """, (plataforma, clave))
+    row = cur.fetchone()
     if row:
         compra_id = row["Id"]
         estado_anterior = row["Estado"]
@@ -193,6 +188,7 @@ def _notificar_whatsapp(compra_id, plataforma, descripcion, estado):
     """Notifica por WhatsApp a Alejandro Mata."""
     try:
         conn = db.get_connection()
+        # Batch: phone + all config in one query
         with conn.cursor(as_dict=True) as cur:
             cur.execute("SELECT Telefono FROM HUB_UsuariosWhatsapp WHERE IdUsuario = 3 AND Activo = 1")
             row = cur.fetchone()
@@ -200,6 +196,17 @@ def _notificar_whatsapp(compra_id, plataforma, descripcion, estado):
                 log.warning("Alejandro Mata no tiene WhatsApp vinculado")
                 return
             telefono = row["Telefono"]
+            
+            cur.execute("SELECT Clave, Valor FROM HUB_Config WHERE Clave IN ('openwa_base_url', 'openwa_session_id', 'openwa_api_key')")
+            cfg = {r["Clave"]: (r.get("Valor") or "").strip() for r in (cur.fetchall() or [])}
+        
+        OPENWA_BASE = cfg.get("openwa_base_url") or "http://openwa:2785"
+        OPENWA_SESSION = cfg.get("openwa_session_id")
+        OPENWA_KEY = cfg.get("openwa_api_key")
+        
+        if not OPENWA_SESSION or not OPENWA_KEY:
+            log.warning("OpenWA no configurado")
+            return
         
         # Normalizar teléfono
         digits = ''.join(c for c in telefono if c.isdigit())
@@ -209,26 +216,6 @@ def _notificar_whatsapp(compra_id, plataforma, descripcion, estado):
                 telefono = "52" + telefono
             elif len(digits) == 13:
                 telefono = digits  # ya tiene formato completo
-        
-        import urllib.request, json
-        OPENWA_BASE = "http://openwa:2785"
-        OPENWA_SESSION = None
-        OPENWA_KEY = None
-        with conn.cursor(as_dict=True) as cur:
-            for clave in ("openwa_base_url", "openwa_session_id", "openwa_api_key"):
-                cur.execute("SELECT Valor FROM HUB_Config WHERE Clave = %s", (clave,))
-                row = cur.fetchone()
-                val = (row.get("Valor") or "").strip() if row else ""
-                if clave == "openwa_base_url":
-                    OPENWA_BASE = val or OPENWA_BASE
-                elif clave == "openwa_session_id":
-                    OPENWA_SESSION = val
-                elif clave == "openwa_api_key":
-                    OPENWA_KEY = val
-        
-        if not OPENWA_SESSION or not OPENWA_KEY:
-            log.warning("OpenWA no configurado")
-            return
         
         estado_txt = {
             "pedido": "Pedido confirmado",
@@ -241,6 +228,7 @@ def _notificar_whatsapp(compra_id, plataforma, descripcion, estado):
         if estado == "entregado":
             msg += "\n\n✅ El paquete ya llegó."
         
+        import urllib.request, json
         url = f"{OPENWA_BASE}/api/sessions/{OPENWA_SESSION}/messages/send-text"
         data = json.dumps({"chatId": telefono + "@c.us", "text": msg}).encode()
         req = urllib.request.Request(url, data=data, headers={
@@ -256,18 +244,25 @@ def _notificar_whatsapp(compra_id, plataforma, descripcion, estado):
 def _parsear_correos(conn):
     """Parsea correos nuevos de Amazon/ML/eBay y crea/actualiza compras."""
     cur = conn.cursor(as_dict=True)
-    # Solo correos de este mes en adelante
+    # Último correo procesado (track en HUB_Config para no re-escanear)
+    cur.execute("SELECT Valor FROM HUB_Config WHERE Clave = 'compras_tracker_last_id'")
+    row = cur.fetchone()
+    last_id = int(row["Valor"]) if row and row.get("Valor") else 0
+    
     cur.execute("""
         SELECT Id, RemitenteEmail, Asunto, FechaCorreo
         FROM HUB_MailboxMensajes
         WHERE FechaCorreo >= '2026-12-01'
         AND (RemitenteEmail LIKE '%amazon%' OR RemitenteEmail LIKE '%mercadolibre%' OR RemitenteEmail LIKE '%ebay%')
+        AND Id > %s
         ORDER BY FechaCorreo ASC
-    """)
+    """, (last_id,))
     correos = cur.fetchall()
     
+    max_id = last_id
     procesados = 0
     for correo in correos:
+        max_id = max(max_id, correo["Id"])
         plataforma = _detectar_plataforma(correo["RemitenteEmail"])
         if not plataforma:
             continue
@@ -283,6 +278,17 @@ def _parsear_correos(conn):
         if cambio and estado == "entregado" and estado_anterior != "entregado":
             _notificar_whatsapp(compra_id, plataforma, descripcion, estado)
             procesados += 1
+    
+    # Guardar último ID procesado
+    if max_id > last_id:
+        cur.execute("""
+            MERGE HUB_Config AS target
+            USING (SELECT 'compras_tracker_last_id' AS Clave, %s AS Valor) AS source
+            ON target.Clave = source.Clave
+            WHEN MATCHED THEN UPDATE SET Valor = source.Valor
+            WHEN NOT MATCHED THEN INSERT (Clave, Valor) VALUES (source.Clave, source.Valor)
+        """, (str(max_id),))
+        conn.commit()
     
     return procesados
 
