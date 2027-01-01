@@ -649,18 +649,21 @@ def _candidatos_vales_individual(conn, cfg, ahora):
 def _candidatos_reportes(conn, cfg, ahora):
     """Un recordatorio por reporte sin firma, al técnico que lo hizo.
 
-    Una vez que se recordó un reporte, nunca se vuelve a recordar: se filtran
-    aquí los que ya tienen un registro exitoso en HUB_WaRecordatorios, además
-    del `_ya_evento` del ciclo. Así el aviso es one-shot aunque el marcador
-    del ciclo no haya quedado bien.
+    Una vez que se recordó un reporte, se vuelve a recordar a la semana
+    (no diariamente): se filtran aquí los que ya tienen un registro exitoso
+    en los últimos 7 días en HUB_WaRecordatorios. Así el aviso es semanal
+    aunque el marcador del ciclo no haya quedado bien.
     """
     if not cfg.get("reporte", True):
         return []
-    # Reportes ya recordados (Ok=1) — nunca se repiten.
+    # Reportes ya recordados en los últimos 7 días: se reenvían semanalmente
+    # (no diariamente) para no insistir todos los días con el mismo recordatorio.
     ya_recordados = set()
     try:
         for r in _filas(conn, "SELECT Clave FROM HUB_WaRecordatorios "
-                              "WHERE Tipo = %s AND Ok = 1", ("REPORTE",)):
+                              "WHERE Tipo = %s AND Ok = 1 "
+                              "AND FechaDia >= DATEADD(day, -7, GETDATE())",
+                        ("REPORTE",)):
             if r and r[0]:
                 ya_recordados.add(str(r[0]).strip())
     except Exception:
@@ -846,7 +849,7 @@ def ciclo(ahora=None, conn=None, enviar=None, cfg=None):
                 continue
             if _ya_hoy(conn, candidato["tipo"], candidato["clave"], usuario_id, hoy):
                 continue
-            if _ya_evento(conn, candidato["tipo"], candidato["clave"], usuario_id):
+            if candidato["tipo"] != "REPORTE" and _ya_evento(conn, candidato["tipo"], candidato["clave"], usuario_id):
                 continue
             if not _permitido(conn, candidato, cfg, ahora):
                 continue
